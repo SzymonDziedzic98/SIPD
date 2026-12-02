@@ -434,6 +434,42 @@ global {
 	list<int> bench_cap <- [];             // pozycja strefy -> liczba miejsc
 	map<int, int> zone_mult <- [];         // węzeł strefy z pliku -> liczba ławek przy nim
 	list<float> last_dist <- [];           // odległości z ostatniego wywołania next_hop_to
+	// --- Moduł 4b: temperatura, słońce i cień (tylko przy rest_on; domyślnie wyłączony; jak ThermalEnv w porcie) ---
+	// zegar doby: cykl -> godzina w oknie [clock_start_hour, clock_end_hour), po końcu okna od początku
+	bool thermal_on <- false;
+	string thermal_file <- "";             // CSV z thermal_prep.py (scenario, month, hour, t_air, utci_shade, utci_sun, ...)
+	string thermal_scenario <- "typowy";   // typowy | pogodny | upal
+	int thermal_month <- 7;
+	float clock_start_hour <- 9.0;
+	float clock_end_hour <- 18.0;
+	float cycle_seconds <- 2.0;            // czas cyklu (2 m na cykl przy ok. 1 m/s)
+	float thermal_t_air <- 20.0;           // bez pliku: stała temperatura powietrza
+	float thermal_sun_gain <- 8.0;         // bez pliku: UTCI w słońcu = t_air + sun_gain (założenie)
+	bool thermal_leaf_on <- true;          // bez pliku: liście na drzewach
+	float shade_t50 <- 27.0;               // T1: próg „chcę cienia” (średnia), rozkład logistyczny (Xue i in. 2021)
+	float shade_slope <- 4.5;
+	float shade_t50_shift_frail <- 0.0;
+	float shade_t50_shift_aided <- 0.0;
+	float bench_thermal_w <- 1.0;          // T1: waga dopasowania cieplnego ławki (0 = bez T1)
+	float bench_detour_m <- 50.0;          // T1: metry dłuższej drogi warte w pełni dopasowanej ławki
+	float bench_detour_m_aided <- 20.0;
+	float bench_sun_default <- 0.5;        // udział słońca strefy bez pól sun_summer / sun_spring
+	float dwell_mismatch_factor <- 0.5;    // T2: udział odzysku od rest_threshold do rest_target przy niedopasowaniu
+	float utci_heat_threshold <- 26.0;     // T3: zmęczenie × (1 + k × max(0, UTCI - próg))
+	float k_heat_regular <- 0.004;
+	float k_heat_frail <- 0.008;
+	float k_heat_aided <- 0.015;
+	float path_shade_default <- 0.0;       // udział cienia odcinka bez pola shade / shade_leafless
+	bool thermal_export <- false;          // thermal_results.csv
+	bool thermal_active <- false;
+	map<int, list<float>> th_rows <- [];       // godzina -> [t_air, utci_shade, utci_sun, leaf_on]
+	map<int, list<float>> th_zone_sun <- [];   // węzeł strefy -> [sun_summer, sun_spring] (średnia ławek)
+	map<string, list<float>> th_edge_shade <- [];  // "a_b" (a < b) -> [shade, shade_leafless]
+	int th_hour <- -1;
+	float th_t_air <- 0.0;
+	float th_utci_shade <- 0.0;
+	float th_utci_sun <- 0.0;
+	bool th_leaf_on <- true;
 	bool rest_active <- false;             // moduł faktycznie działa (sieć, nie well_mixed)
 	list<int> rest_zones <- [];
 	list<int> rest_hop <- [];              // węzeł -> następny węzeł w stronę najbliższej strefy (-1 = brak)
@@ -690,7 +726,7 @@ global {
 				: place_nodes(rest_zone_count, rest_zone_placement);
 			rest_hop <- next_hop_to(rest_zones, map<string, bool>([]));
 			rest_active <- true;
-			if bench_choice_on { do setup_benches(); }
+			if bench_choice_on or (thermal_on and bench_thermal_w > 0) { do setup_benches(); }   // 4c albo 4b (T1)
 			ask player {
 				if aided_share = 0.0 {
 					frail <- flip(frail_share);                    // jak dotąd: ta sama sekwencja losowań
@@ -705,6 +741,115 @@ global {
 				energy <- draw_arrival_energy();                   // różny stan na starcie
 				speed_factor <- aided ? speed_factor_aided : (frail ? speed_factor_frail : 1.0);
 				move_speed <- player_speed * speed_factor;
+			}
+		}
+	}
+
+	// Moduł 4b: dane godzinowe, słońce przy strefach, cień odcinków, progi T50 agentów (jak ThermalEnv.__init__)
+	action setup_thermal {
+		if !rest_on { error "Moduł 4b (thermal_on) wymaga rest_on = true (energia i strefy odpoczynku)."; }
+		if clock_end_hour <= clock_start_hour or cycle_seconds <= 0 or shade_slope <= 0 {
+			error "Moduł 4b: clock_end_hour > clock_start_hour, cycle_seconds > 0, shade_slope > 0.";
+		}
+		if !rest_active { return; }
+		th_rows <- [];
+		if thermal_file != "" {
+			matrix mx <- matrix(csv_file(thermal_file, ",", true));
+			loop r from: 0 to: mx.rows - 1 {
+				if string(mx[0, r]) = thermal_scenario and int(mx[1, r]) = thermal_month {
+					th_rows[int(mx[2, r])] <- [float(mx[3, r]), float(mx[4, r]), float(mx[5, r]), float(mx[7, r])];
+				}
+			}
+			if empty(th_rows) {
+				error "Brak wierszy scenariusza " + thermal_scenario + ", miesiąc " + thermal_month + " w " + thermal_file;
+			}
+		}
+		th_zone_sun <- [];
+		if rest_zone_file != "" {
+			map<int, list<float>> acc <- [];
+			list<point> pool <- network_cleanup ? placement_vertices : nodes;
+			loop g over: file(rest_zone_file).contents {
+				geometry gg <- geometry(g);
+				if (gg get "sun_summer") != nil {
+					int v <- node_idx[pool closest_to gg.location];
+					float ss <- float(gg get "sun_summer");
+					float sp <- (gg get "sun_spring") != nil ? float(gg get "sun_spring") : ss;
+					list<float> a <- acc contains_key v ? acc[v] : [0.0, 0.0, 0.0];
+					acc[v] <- [a[0] + ss, a[1] + sp, a[2] + 1];
+				}
+			}
+			loop v over: acc.keys { th_zone_sun[v] <- [acc[v][0] / acc[v][2], acc[v][1] / acc[v][2]]; }
+		}
+		th_edge_shade <- [];
+		loop sg over: path_segment where (each.shade >= 0) {
+			list<point> pts <- sg.shape.points;
+			if (node_idx contains_key first(pts)) and (node_idx contains_key last(pts)) {
+				int a <- node_idx[first(pts)];
+				int b <- node_idx[last(pts)];
+				if a != b {
+					th_edge_shade[string(min(a, b)) + "_" + string(max(a, b))] <- [sg.shade, sg.shade_leafless >= 0 ? sg.shade_leafless : sg.shade];
+				}
+			}
+		}
+		// T1: własny próg T50 z rozkładu logistycznego (w GAMA z głównego generatora, w porcie z osobnego)
+		ask player {
+			float u <- min(max(rnd(1.0), 1e-9), 1 - 1e-9);
+			th_t50 <- shade_t50 + shade_slope * ln(u / (1 - u))
+				+ (aided ? shade_t50_shift_aided : (frail ? shade_t50_shift_frail : 0.0));
+		}
+		thermal_active <- true;
+		th_hour <- -1;
+		do thermal_update(0);
+	}
+
+	action thermal_update(int cyc) {
+		float span <- clock_end_hour - clock_start_hour;
+		float x <- cyc * cycle_seconds / 3600.0;
+		float h <- clock_start_hour + (x - span * floor(x / span));
+		int hour <- int(floor(h)) mod 24;
+		if hour = th_hour { return; }
+		th_hour <- hour;
+		if thermal_file != "" {
+			if !(th_rows contains_key hour) { error "Plik godzinowy nie ma godziny " + hour; }
+			list<float> row <- th_rows[hour];
+			th_t_air <- row[0]; th_utci_shade <- row[1]; th_utci_sun <- row[2]; th_leaf_on <- row[3] = 1.0;
+		} else {
+			th_t_air <- thermal_t_air; th_utci_shade <- thermal_t_air;
+			th_utci_sun <- thermal_t_air + thermal_sun_gain; th_leaf_on <- thermal_leaf_on;
+		}
+	}
+
+	float th_zone_sun_of(int v) {
+		if !(th_zone_sun contains_key v) { return bench_sun_default; }
+		return th_leaf_on ? th_zone_sun[v][0] : th_zone_sun[v][1];
+	}
+
+	reflex thermal_clock when: thermal_active {
+		do thermal_update(cycle);
+	}
+
+	// thermal_results.csv: wiersz = profil wieku × przebieg (jak _reflex_export_thermal)
+	reflex export_thermal when: thermal_export and thermal_active and cycle = end_cycle {
+		loop g over: ["regular", "frail", "aided"] {
+			list<player> ps <- g = "regular" ? player where (!each.frail and !each.aided)
+				: (g = "frail" ? player where each.frail : player where each.aided);
+			int n <- length(ps);
+			if n > 0 {
+				int pc <- max(1, sum(ps collect each.park_cycles));
+				int rn <- sum(ps collect each.th_rest_n);
+				int wc <- sum(ps collect each.th_walk_cycles);
+				int dn <- sum(ps collect each.th_detour_n);
+				save [variant_name, seed, g, n, sum(ps collect each.rest_bouts_n) / n,
+					sum(ps collect each.rest_cycles) / pc, sum(ps collect each.low_energy_cycles) / pc,
+					rn > 0 ? string(sum(ps collect each.th_rest_match_sum) / rn) : "n/a",
+					rn > 0 ? string(sum(ps collect each.th_rest_mismatch_n) / rn) : "n/a",
+					wc > 0 ? string(sum(ps collect each.th_heat_sum) / wc) : "n/a",
+					dn > 0 ? string(sum(ps collect each.th_detour_sum) / dn) : "n/a",
+					thermal_scenario, thermal_month, clock_start_hour, clock_end_hour, shade_t50, shade_slope,
+					bench_thermal_w, bench_detour_m, dwell_mismatch_factor, utci_heat_threshold,
+					k_heat_regular, k_heat_frail, k_heat_aided, path_shade_default,
+					length(th_zone_sun), length(th_edge_shade)]
+					to: "../results/thermal_results.csv" rewrite: false format: "csv" header: false;
 			}
 		}
 	}
@@ -1801,6 +1946,7 @@ Aktualnie : T=" + payoff_T + " R=" + payoff_R + " P=" + payoff_P + " S=" + payof
 		do check_profile_params();
 		if kin_on { do setup_families(); }
 		if rest_on { do setup_rest_zones(); }
+		if thermal_on { do setup_thermal(); }
 		if bank_on {
 			do setup_bank();
 			create bank_keeper;
@@ -1896,6 +2042,8 @@ grid environment_cell width: grid_cols height: grid_rows neighbors: 8 {
 }
 
 species path_segment {
+	float shade <- -1.0;                     // Moduł 4b: udział cienia odcinka z pliku sieci (-1 = brak pola)
+	float shade_leafless <- -1.0;
 	aspect default {
 		draw shape color: #sienna width: 2;
 	}
@@ -2128,6 +2276,17 @@ species player skills: [moving] {
 	int zero_energy_cycles <- 0;             // cykle marszu z energią 0
 	int park_cycles <- 0;
 	float arrival_energy_sum <- 0.0;
+	// Moduł 4b
+	float th_t50 <- 0.0;                     // T1: własny próg „chcę cienia” (°C)
+	float rest_end <- -1.0;                  // T2: energia końca bieżącego odpoczynku (< 0 = rest_target)
+	int th_rest_n <- 0;
+	float th_rest_match_sum <- 0.0;
+	int th_rest_mismatch_n <- 0;
+	int th_walk_cycles <- 0;
+	float th_heat_sum <- 0.0;
+	bool th_seeking <- false;
+	float th_detour_sum <- 0.0;
+	int th_detour_n <- 0;
 	list<int> bench_n <- [0, 0, 0, 0];       // Moduł 4c: odpoczynki na ławce pustej / z odstępem / tuż obok obcego / pełnej
 	int arrivals <- 0;
 	int trip_start <- 0;                     // przechodzący: cykl początku przejścia
@@ -2457,6 +2616,13 @@ species player skills: [moving] {
 		if rest_active and energy < rest_threshold {
 			if bench_active {                    // Moduł 4c: droga do wybranej ławki
 				int t <- bench_target();
+				if t >= 0 and thermal_active and !th_seeking {
+					th_seeking <- true;              // Moduł 4b: nadłożona droga przy pierwszym wyborze
+					int v0 <- node_idx[current_node];
+					float dmin <- min(bench_dist collect each[v0] where (each >= 0));
+					th_detour_sum <- th_detour_sum + bench_dist[t][v0] - dmin;
+					th_detour_n <- th_detour_n + 1;
+				}
 				if t >= 0 {
 					int bh <- bench_hop[t][node_idx[current_node]];
 					if bh >= 0 and nodes[bh] in candidates { return nodes[bh]; }
@@ -2497,7 +2663,14 @@ species player skills: [moving] {
 		}
 		if !stop {
 			if rest_active and target_node != nil and !at_target {
-				energy <- max(0.0, energy - fatigue * move_speed);
+				if thermal_active {                      // Moduł 4b (T3): upał i cień odcinka
+					float hf <- heat_factor();
+					th_walk_cycles <- th_walk_cycles + 1;
+					th_heat_sum <- th_heat_sum + hf;
+					energy <- max(0.0, energy - fatigue * move_speed * hf);
+				} else {
+					energy <- max(0.0, energy - fatigue * move_speed);
+				}
 				if energy < rest_threshold {             // niezaspokojona potrzeba odpoczynku
 					low_energy_cycles <- low_energy_cycles + 1;
 					if energy = 0.0 { zero_energy_cycles <- zero_energy_cycles + 1; }
@@ -2515,16 +2688,21 @@ species player skills: [moving] {
 	bool rest_step {
 		if resting {
 			float rr <- aided ? rest_recovery_aided : (frail ? rest_recovery_frail : -1.0);   // Z2
+			float rend <- rest_end < 0 ? rest_target : rest_end;
 			energy <- min(rest_target, energy + (rr >= 0 ? rr : rest_recovery));
 			rest_cycles <- rest_cycles + 1;
-			if energy >= rest_target { resting <- false; }
+			if energy >= rend { resting <- false; }
 			return resting;
 		}
 		if energy < rest_threshold and (node_idx[current_node] in rest_zones) and (target_node = nil or at_target)
 			and bench_can_sit() {
-			if bench_active {
+			if bench_active and bench_choice_on {
 				int sk <- bench_seat_kind();
 				bench_n[sk] <- bench_n[sk] + 1;
+			}
+			if thermal_active {
+				rest_end <- th_rest_end(node_idx[current_node]);
+				th_seeking <- false;
 			}
 			resting <- true;
 			rest_cycles <- rest_cycles + 1;
@@ -2631,25 +2809,67 @@ species player skills: [moving] {
 	// + kara za miejsce tuż obok obcego, tylko z wolnym miejscem; remis -> wcześniejsza; -1 = wszystkie pełne
 	int bench_target {
 		int v <- node_idx[current_node];
-		map<int, int> occ <- bench_occupancy();
+		map<int, int> occ <- bench_choice_on ? bench_occupancy() : map<int, int>([]);
 		float detour <- aided ? bench_empty_detour_aided_m : bench_empty_detour_m;
+		bool th <- thermal_active and bench_thermal_w > 0;           // Moduł 4b (T1): dopasowanie cieplne
+		float th_det <- th ? (aided ? bench_detour_m_aided : bench_detour_m) * bench_thermal_w : 0.0;
 		int best <- -1;
 		float best_cost <- 0.0;
 		loop i from: 0 to: length(rest_zones) - 1 {
 			int z <- rest_zones[i];
 			float d <- bench_dist[i][v];
 			if d >= 0 {
-				int o <- occ contains_key z ? occ[z] : 0;
-				int c <- bench_cap[i];
-				if o < c {
-					float cost <- d;
-					if o = 0 { cost <- cost - detour; }
-					if o >= (c + 1) div 2 { cost <- cost + bench_adjacent_penalty_m; }   // miejsca z odstępem zajęte
+				bool ok <- true;
+				float cost <- d;
+				if bench_choice_on {
+					int o <- occ contains_key z ? occ[z] : 0;
+					int c <- bench_cap[i];
+					if o >= c { ok <- false; }
+					else {
+						if o = 0 { cost <- cost - detour; }
+						if o >= (c + 1) div 2 { cost <- cost + bench_adjacent_penalty_m; }   // miejsca z odstępem zajęte
+					}
+				}
+				if ok {
+					if th { cost <- cost - th_det * th_match(z); }
 					if best < 0 or cost < best_cost { best <- i; best_cost <- cost; }
 				}
 			}
 		}
 		return best;
+	}
+
+	// Moduł 4b (T1): dopasowanie cieplne strefy v: udział słońca, gdy chcę słońca, udział cienia, gdy chcę cienia
+	float th_match(int v) {
+		float sun <- world.th_zone_sun_of(v);
+		return th_t_air > th_t50 ? 1.0 - sun : sun;
+	}
+
+	// T2: energia końca odpoczynku (niedopasowana strefa: wcześniej)
+	float th_rest_end(int v) {
+		float m <- th_match(v);
+		th_rest_n <- th_rest_n + 1;
+		th_rest_match_sum <- th_rest_match_sum + m;
+		if m < 0.5 {
+			th_rest_mismatch_n <- th_rest_mismatch_n + 1;
+			return rest_threshold + (rest_target - rest_threshold) * dwell_mismatch_factor;
+		}
+		return rest_target;
+	}
+
+	// T3: mnożnik zmęczenia na bieżącym odcinku
+	float heat_factor {
+		float k <- aided ? k_heat_aided : (frail ? k_heat_frail : k_heat_regular);
+		if k = 0 { return 1.0; }
+		float sh <- path_shade_default;
+		if current_node != nil and target_node != nil {
+			int a <- node_idx[current_node];
+			int b <- node_idx[target_node];
+			string key <- string(min(a, b)) + "_" + string(max(a, b));
+			if th_edge_shade contains_key key { sh <- th_leaf_on ? th_edge_shade[key][0] : th_edge_shade[key][1]; }
+		}
+		float utci <- th_utci_sun - (th_utci_sun - th_utci_shade) * sh;
+		return 1.0 + k * max(0.0, utci - utci_heat_threshold);
 	}
 
 	// czy agent siada w strefie, w której stoi: bez modułu zawsze; z modułem, gdy to wybrana ławka albo wszystkie pełne
@@ -3155,6 +3375,19 @@ experiment PD type: gui {
 	parameter "Okno pomiaru (cykle)" var: perf_interval min: 1 category: "Diagnostyka";
 	parameter "Eksport odcisku regresyjnego" var: regression_export category: "Diagnostyka";
 	parameter "Cykl odcisku" var: regression_cycle min: 1 category: "Diagnostyka";
+	parameter "Temperatura, słońce i cień" var: thermal_on category: "Moduł 4b – temperatura i ławki";
+	parameter "Plik godzinowy (CSV)" var: thermal_file category: "Moduł 4b – temperatura i ławki";
+	parameter "Scenariusz pogody" var: thermal_scenario among: ["typowy", "pogodny", "upal"] category: "Moduł 4b – temperatura i ławki";
+	parameter "Miesiąc" var: thermal_month min: 1 max: 12 category: "Moduł 4b – temperatura i ławki";
+	parameter "Zegar: początek okna (h)" var: clock_start_hour category: "Moduł 4b – temperatura i ławki";
+	parameter "Zegar: koniec okna (h)" var: clock_end_hour category: "Moduł 4b – temperatura i ławki";
+	parameter "Długość cyklu (s)" var: cycle_seconds category: "Moduł 4b – temperatura i ławki";
+	parameter "T50: połowa chce cienia (°C)" var: shade_t50 category: "Moduł 4b – temperatura i ławki";
+	parameter "Waga dopasowania cieplnego ławki" var: bench_thermal_w category: "Moduł 4b – temperatura i ławki";
+	parameter "Nadłożenie drogi do dopasowanej ławki (m)" var: bench_detour_m category: "Moduł 4b – temperatura i ławki";
+	parameter "Odpoczynek przy niedopasowanej ławce" var: dwell_mismatch_factor min: 0.0 max: 1.0 category: "Moduł 4b – temperatura i ławki";
+	parameter "k upału – starsi" var: k_heat_frail category: "Moduł 4b – temperatura i ławki";
+	parameter "Eksport thermal_results.csv" var: thermal_export category: "Moduł 4b – temperatura i ławki";
 
 	output {
 		display abc {
