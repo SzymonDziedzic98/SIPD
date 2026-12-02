@@ -3630,8 +3630,7 @@ BATCH_OUTPUTS = [("ablation_results.csv", "ablation_rows"), ("regression_fingerp
                  ("perf.csv", "perf_rows"), ("character_timeseries.csv", "timeseries_rows"),
                  ("compat_results.csv", "compat_rows"), ("encounter_cells.csv", "encounter_rows"),
                  ("family_timeseries.csv", "family_rows"), ("profiles_results.csv", "profile_rows"),
-                 ("bench_results.csv", "bench_rows")]
-                 ("thermal_results.csv", "thermal_rows")]
+                 ("bench_results.csv", "bench_rows"), ("thermal_results.csv", "thermal_rows")]
 
 
 def batch_outputs(b):
@@ -5185,6 +5184,105 @@ def t_bench_file_multiplicity():
     finally:
         os.unlink(path)
 
+
+
+# --- Moduł 4b: temperatura, słońce i cień ---
+def t_thermal_requires_rest():
+    try:
+        _rest_model(rest_on=False, thermal_on=True)
+    except ModelError:
+        return
+    raise AssertionError("thermal_on bez rest_on powinien być błędem")
+
+
+def t_thermal_clock_wraps_window():
+    m = _rest_model(compat_N=20, thermal_on=True, clock_start_hour=9.0, clock_end_hour=11.0, cycle_seconds=1800.0)
+    hours = []
+    for c in range(6):
+        m.thermal.update(c)
+        hours.append(m.thermal.hour)
+    assert hours == [9, 9, 10, 10, 9, 9], hours
+
+
+def t_thermal_match_follows_personal_threshold():
+    m = _rest_model(compat_N=20, thermal_on=True, thermal_t_air=20.0)
+    th, z = m.thermal, m.rest_zones[0]
+    th._sun[z] = (0.9, 0.9)
+    p = m.players[0]
+    p.th_t50 = 27.0                      # 20 °C < 27 °C: chce słońca
+    assert abs(th.match(p, z) - 0.9) < 1e-12
+    p.th_t50 = 15.0                      # 20 °C > 15 °C: chce cienia
+    assert abs(th.match(p, z) - 0.1) < 1e-12
+    # udział chcących cienia ≈ krzywa logistyczna (T50 = 27, s = 4,5): przy 27 °C ok. połowa
+    m2 = _rest_model(compat_N=2000, thermal_on=True, rest_zone_count=3)
+    share = sum(q.th_t50 < 27.0 for q in m2.players) / len(m2.players)
+    assert 0.45 < share < 0.55, share
+
+
+def t_thermal_off_is_inert_for_bench_target():
+    a = _rest_model(compat_N=80, frail_share=0.5)
+    b = _rest_model(compat_N=80, frail_share=0.5, shade_t50=5.0, k_heat_frail=1.0, dwell_mismatch_factor=0.0)
+    a.run(300)
+    b.run(300)
+    assert b.thermal is None and b.thermal_rows == []
+    assert [(p.location, p.energy) for p in a.players] == [(p.location, p.energy) for p in b.players]
+
+
+def t_thermal_t1_prefers_matching_zone_within_detour():
+    m = _rest_model(compat_N=40, thermal_on=True, thermal_t_air=10.0, rest_zone_count=4, bench_detour_m=50.0)
+    p = m.players[0]
+    p.th_t50 = 27.0                      # chce słońca
+    z, bd = m.rest_zones, m.bench_dist
+    for zz in z:
+        m.thermal._sun[zz] = (0.0, 0.0)  # wszystkie w cieniu ...
+    m.thermal._sun[z[1]] = (1.0, 1.0)    # ... oprócz z[1]
+    found = False
+    for v in m.network.adj:
+        ds = {zz: bd[zz].get(v) for zz in z}
+        if v in z or any(d is None for d in ds.values()):
+            continue
+        d0 = min(ds.values())
+        if ds[z[1]] > d0 and ds[z[1]] - d0 < 45:
+            p.current_node = v
+            assert m.bench_target(p) == z[1]          # dalsza, ale w słońcu
+            m.p.bench_thermal_w = 0.0
+            assert m.bench_target(p) != z[1]
+            m.p.bench_thermal_w = 1.0
+            found = True
+            break
+    assert found
+
+
+def t_thermal_t2_shorter_rest_when_mismatched():
+    m = _rest_model(compat_N=20, thermal_on=True, thermal_t_air=10.0, dwell_mismatch_factor=0.5)
+    p, z = m.players[0], m.rest_zones[0]
+    p.th_t50 = 27.0
+    m.thermal._sun[z] = (0.0, 0.0)       # cień, a agent chce słońca
+    end = m.thermal.rest_end(p, z)
+    assert abs(end - (m.p.rest_threshold + (m.p.rest_target - m.p.rest_threshold) * 0.5)) < 1e-12
+    m.thermal._sun[z] = (1.0, 1.0)
+    assert m.thermal.rest_end(p, z) == m.p.rest_target
+    assert p.th_rest_n == 2 and p.th_rest_mismatch_n == 1
+
+
+def t_thermal_t3_heat_factor_and_shade():
+    m = _rest_model(compat_N=20, thermal_on=True, thermal_t_air=30.0, thermal_sun_gain=10.0, k_heat_regular=0.01)
+    p = next(q for q in m.players if not q.frail and not q.aided)
+    a = next(iter(m.network.adj))
+    b = next(iter(m.network.adj[a]))
+    p.current_node, p.target_node = a, b
+    assert abs(m.thermal.heat_factor(p) - (1 + 0.01 * (40 - 26))) < 1e-12      # słońce: UTCI 40
+    m.thermal.edge_shade[(min(a, b), max(a, b))] = (1.0, 0.0)
+    assert abs(m.thermal.heat_factor(p) - (1 + 0.01 * (30 - 26))) < 1e-12      # cień: UTCI 30
+    m.thermal.leaf_on = False
+    assert abs(m.thermal.heat_factor(p) - (1 + 0.01 * (40 - 26))) < 1e-12      # bez liści: shade_leafless 0
+
+
+def t_thermal_export_rows():
+    m = _rest_model(compat_N=60, frail_share=0.3, thermal_on=True, thermal_export=True, end_cycle=200)
+    m.run(201)
+    assert {r[2] for r in m.thermal_rows} >= {"regular", "frail"}
+    assert all(len(r) == len(THERMAL_HEADER) for r in m.thermal_rows)
 
 TESTS = [(name[2:], fn) for name, fn in sorted(globals().items()) if name.startswith("t_") and callable(fn)]
 
