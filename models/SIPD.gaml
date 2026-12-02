@@ -441,6 +441,19 @@ global {
 	bool group_export <- false;            // groups_results.csv
 	bool group_active <- false;
 	list<player> group_leads <- [];
+	// --- Moduł 8: płeć (domyślnie wyłączony; jak _setup_sex w porcie; decyzje P-a..P-g = a, 2.12.2026) ---
+	bool sex_on <- false;
+	float female_share <- 0.5;             // udział kobiet wśród dorosłych [założenie; obserwacje 35–53%]
+	float female_share_older <- 0.5;       // udział kobiet wśród starszych (frail, aided) [założenie]
+	float speed_factor_female <- 0.95;     // prędkość kobiet × (Bohannon, Andrews 2011)
+	float speed_factor_female_older <- 0.90;  // starsze kobiety × (K/M 0,90 w wieku 70–79)
+	float fatigue_factor_female <- 1.0;    // zmęczenie na metr × [brak danych]
+	float arrival_dist_factor_female <- 1.0;  // droga do parku × (czułość 0,8)
+	float female_share_alone <- 0.34;      // Moduł 7: udział kobiet wśród osób samych (Barcelona)
+	float female_share_with_child <- 0.6;  // Moduł 7: udział kobiet w grupach z dzieckiem [założenie]
+	bool sex_export <- false;              // sex_results.csv
+	bool sex_active <- false;
+	map<string, list<int>> sex_coop <- map<string, list<int>>([]);   // "FM" itd. -> [liczba C, liczba ruchów]
 	list<list<int>> bench_hop <- [];       // pozycja strefy -> węzeł -> następny węzeł w stronę tej strefy (-1 = brak)
 	list<list<float>> bench_dist <- [];    // pozycja strefy -> węzeł -> odległość po sieci (-1 = nieosiągalny)
 	list<int> bench_cap <- [];             // pozycja strefy -> liczba miejsc
@@ -942,16 +955,118 @@ global {
 						ask lead { ch_fatigue <+ fat; ch_energy <+ e; ch_low <+ 0; ch_zero <+ 0; }
 					}
 				}
-				int n <- length(adults) + nchild;
-				float slow <- min((adults collect each.speed_factor) + (nchild > 0 ? [speed_factor_child] : list<float>([])));
-				ask lead {
-					group_factor <- slow / speed_factor * max(0.05, 1.0 - group_speed_penalty * (n - 1));
-					move_speed <- player_speed * speed_factor * group_factor;
-					do group_push();
-				}
 			}
 		}
 		group_active <- true;
+		if sex_on { do setup_sex(); }                 // Moduł 8: przed prędkością grupy
+		loop lead over: group_leads {
+			list<player> adults <- [lead] + lead.grp_adults;
+			int nchild <- length(lead.ch_energy);
+			int n <- length(adults) + nchild;
+			float slow <- min((adults collect each.speed_factor) + (nchild > 0 ? [speed_factor_child] : list<float>([])));
+			ask lead {
+				group_factor <- slow / speed_factor * max(0.05, 1.0 - group_speed_penalty * (n - 1));
+				move_speed <- player_speed * speed_factor * group_factor;
+				do group_push();
+			}
+		}
+	}
+
+	// Moduł 8: płeć (jak _setup_sex w porcie; GAML: wspólny generator, więc porównanie z portem statystyczne)
+	action setup_sex {
+		loop v over: [female_share, female_share_older, female_share_alone, female_share_with_child] {
+			if v < 0 or v > 1 { error "Moduł 8: udziały kobiet w [0, 1]"; }
+		}
+		if speed_factor_female <= 0 or speed_factor_female_older <= 0 { error "speed_factor_female(_older) > 0"; }
+		if fatigue_factor_female < 0 or arrival_dist_factor_female < 0 { error "fatigue_factor_female i arrival_dist_factor_female >= 0"; }
+		list<player> young <- player where !(each.frail or each.aided);
+		float r <- female_share;
+		if group_active {
+			int na <- length(young where (each.unit_type = "single"));
+			int nk <- length(young where (each.unit_type = "with_child"));
+			int nr <- length(young) - na - nk;
+			if nr > 0 {
+				r <- (female_share * length(young) - female_share_alone * na - female_share_with_child * nk) / nr;
+				if r <= 0 or r >= 1 { write "Moduł 8: udział kobiet w pozostałych grupach obcięty."; }
+				r <- min(1.0, max(0.0, r));
+			}
+		}
+		loop p over: player {                           // jedno losowanie na gracza, w kolejności
+			float sh <- female_share;
+			if p.frail or p.aided { sh <- female_share_older; }
+			else if group_active {
+				sh <- p.unit_type = "single" ? female_share_alone : (p.unit_type = "with_child" ? female_share_with_child : r);
+			}
+			float u <- rnd(1.0);
+			ask p { sex <- u < sh ? "F" : "M"; }
+		}
+		loop l over: group_leads {
+			if !empty(l.ch_energy) {
+				loop k from: 0 to: length(l.ch_energy) - 1 { ask l { ch_sex <+ flip(0.5) ? "F" : "M"; } }
+			}
+		}
+		ask player where (each.sex = "F") {
+			if travel_mode = "walk" {
+				speed_factor <- speed_factor * ((frail or aided) ? speed_factor_female_older : speed_factor_female);
+				move_speed <- player_speed * speed_factor;
+			}
+			if rest_active and (fatigue_factor_female != 1.0 or arrival_dist_factor_female != 1.0) {
+				fatigue <- fatigue * fatigue_factor_female;
+				if arrivals > 0 {                       // energia startowa z nowym zmęczeniem i drogą
+					arrival_energy_sum <- arrival_energy_sum - energy;
+					arrivals <- arrivals - 1;
+					energy <- draw_arrival_energy();
+				}
+			}
+		}
+		sex_active <- true;
+	}
+
+	// sex_results.csv: wiersz = płeć × profil (jak _reflex_export_sex w porcie)
+	reflex export_sex when: sex_export and sex_active and cycle = end_cycle {
+		loop sx over: ["F", "M"] {
+			string ox <- sx = "F" ? "M" : "F";
+			list<int> same <- sex_coop contains_key (sx + sx) ? sex_coop[sx + sx] : [0, 0];
+			list<int> oth <- sex_coop contains_key (sx + ox) ? sex_coop[sx + ox] : [0, 0];
+			loop prof over: ["regular", "frail", "aided", "child"] {
+				int n <- 0; int pc <- 0; int rb <- 0; int rc <- 0; int lo <- 0; int games <- 0;
+				float spd <- 0.0;
+				list<player> ps <- [];
+				if prof = "child" {
+					loop l over: group_leads {
+						if !empty(l.ch_sex) {
+							loop k from: 0 to: length(l.ch_sex) - 1 {
+								if l.ch_sex[k] = sx {
+									n <- n + 1; pc <- pc + l.ch_park_cycles; rb <- rb + l.ch_rest_bouts;
+									rc <- rc + l.ch_rest_cycles; lo <- lo + l.ch_low[k]; spd <- spd + speed_factor_child;
+								}
+							}
+						}
+					}
+				} else {
+					ps <- player where (each.sex = sx and (prof = "aided" ? each.aided : (prof = "frail" ? each.frail : !(each.frail or each.aided))));
+					n <- length(ps);
+					if n > 0 {
+						pc <- sum(ps collect each.park_cycles); rb <- sum(ps collect each.rest_bouts_n);
+						rc <- sum(ps collect each.rest_cycles); lo <- sum(ps collect each.low_energy_cycles);
+						spd <- sum(ps collect each.speed_factor);
+						loop p over: ps { loop v over: p.met_count.values { games <- games + v; } }
+					}
+				}
+				if n > 0 {
+					pc <- max(1, pc);
+					list<player> units <- ps where (each.unit_type != "");
+					save [variant_name, seed, sx, prof, n, spd / n, rb / n, rc / pc, lo / pc,
+						prof = "child" ? "n/a" : string(games / n),
+						(prof = "child" or same[1] = 0) ? "n/a" : string(same[0] / same[1]),
+						(prof = "child" or oth[1] = 0) ? "n/a" : string(oth[0] / oth[1]),
+						empty(units) ? "n/a" : string(length(units where (each.unit_type = "single")) / length(units)),
+						female_share, female_share_older, speed_factor_female, speed_factor_female_older,
+						fatigue_factor_female, arrival_dist_factor_female, female_share_alone, female_share_with_child]
+						to: "../results/sex_results.csv" rewrite: false format: "csv" header: false;
+				}
+			}
+		}
 	}
 
 	// groups_results.csv: wiersz = typ jednostki i dzieci (jak _reflex_export_groups w porcie)
@@ -2095,6 +2210,7 @@ Aktualnie : T=" + payoff_T + " R=" + payoff_R + " P=" + payoff_P + " S=" + payof
 		}
 		if !(partner_distance in ["euclid", "network"]) { error "partner_distance: euclid / network, nie " + partner_distance; }
 		if group_on { do setup_groups(); }
+		if sex_on and !sex_active { do setup_sex(); }
 	}
 }
 
@@ -2265,6 +2381,14 @@ species game{
 			nb_exploitations <- nb_exploitations + 1;
 		}
 		nb_moves_C <- nb_moves_C + (p1_move = "C" ? 1 : 0) + (p2_move = "C" ? 1 : 0);
+		if sex_active and p1_move in ["C", "D"] and p2_move in ["C", "D"] {   // Moduł 8: tylko pomiar (P-h)
+			string k1 <- p1.sex + p2.sex;
+			string k2 <- p2.sex + p1.sex;
+			if !(sex_coop contains_key k1) { sex_coop[k1] <- [0, 0]; }
+			sex_coop[k1] <- [sex_coop[k1][0] + (p1_move = "C" ? 1 : 0), sex_coop[k1][1] + 1];
+			if !(sex_coop contains_key k2) { sex_coop[k2] <- [0, 0]; }
+			sex_coop[k2] <- [sex_coop[k2][0] + (p2_move = "C" ? 1 : 0), sex_coop[k2][1] + 1];
+		}
 
 		float bump <- world.disorder_bump_for(p1_move, p2_move);
 		if bump > 0 {
@@ -2438,6 +2562,8 @@ species player skills: [moving] {
 	list<float> ch_fatigue <- [];
 	list<int> ch_low <- [];
 	list<int> ch_zero <- [];
+	list<string> ch_sex <- [];               // Moduł 8: płeć dzieci (tylko raport)
+	string sex <- "";                        // Moduł 8: "F" | "M" ("" = moduł wyłączony)
 	int ch_rest_cycles <- 0;
 	int ch_rest_bouts <- 0;
 	int ch_park_cycles <- 0;
@@ -2577,6 +2703,7 @@ species player skills: [moving] {
 			float mean_d <- arrival_dist_mean;
 			if aided and arrival_dist_mean_aided >= 0 { mean_d <- arrival_dist_mean_aided; }
 			else if frail and arrival_dist_mean_frail >= 0 { mean_d <- arrival_dist_mean_frail; }
+			if sex = "F" { mean_d <- mean_d * arrival_dist_factor_female; }   // Moduł 8
 			float d <- 0.0;
 			if rnd(1.0) < arrival_transit_share {
 				d <- arrival_transit_dist;
@@ -3687,6 +3814,16 @@ experiment PD type: gui {
 	parameter "Mnożnik prędkości – dziecko" var: speed_factor_child category: "Moduł 7 – grupy i dzieci";
 	parameter "Mnożnik zmęczenia – dziecko" var: fatigue_factor_child category: "Moduł 7 – grupy i dzieci";
 	parameter "Eksport groups_results.csv" var: group_export category: "Moduł 7 – grupy i dzieci";
+	parameter "Płeć agentów" var: sex_on category: "Moduł 8 – płeć";
+	parameter "Udział kobiet" var: female_share min: 0.0 max: 1.0 category: "Moduł 8 – płeć";
+	parameter "Udział kobiet – starsi" var: female_share_older min: 0.0 max: 1.0 category: "Moduł 8 – płeć";
+	parameter "Mnożnik prędkości – kobiety" var: speed_factor_female category: "Moduł 8 – płeć";
+	parameter "Mnożnik prędkości – starsze kobiety" var: speed_factor_female_older category: "Moduł 8 – płeć";
+	parameter "Mnożnik zmęczenia – kobiety" var: fatigue_factor_female category: "Moduł 8 – płeć";
+	parameter "Mnożnik drogi do parku – kobiety" var: arrival_dist_factor_female category: "Moduł 8 – płeć";
+	parameter "Udział kobiet wśród osób samych (grupy)" var: female_share_alone min: 0.0 max: 1.0 category: "Moduł 8 – płeć";
+	parameter "Udział kobiet w grupach z dzieckiem" var: female_share_with_child min: 0.0 max: 1.0 category: "Moduł 8 – płeć";
+	parameter "Eksport sex_results.csv" var: sex_export category: "Moduł 8 – płeć";
 
 	output {
 		display abc {

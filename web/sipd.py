@@ -178,6 +178,17 @@ DEFAULTS = {
     "speed_factor_child": 0.8,         # mnożnik prędkości dziecka (6 lat 1,13 m/s, Rygelová 2023)
     "fatigue_factor_child": 1.0,       # zmęczenie dziecka × zmęczenie zwykłego dorosłego [założenie]
     "group_export": False,             # groups_results.csv (wiersz = typ jednostki × przebieg)
+    # Moduł 8 – płeć (domyślnie wyłączony; propozycja 2.12.2026, decyzje P-a..P-g = a)
+    "sex_on": False,
+    "female_share": 0.5,               # udział kobiet wśród dorosłych [założenie; obserwacje 35–53%]
+    "female_share_older": 0.5,         # udział kobiet wśród starszych (frail, aided) [założenie; czułość 0,4]
+    "speed_factor_female": 0.95,       # prędkość kobiet × (Bohannon, Andrews 2011: K/M 0,94–0,99 do 59 lat)
+    "speed_factor_female_older": 0.90,  # starsze kobiety × (K/M 0,925 w wieku 60–69, 0,90 w 70–79)
+    "fatigue_factor_female": 1.0,      # zmęczenie na metr × [brak danych]
+    "arrival_dist_factor_female": 1.0,  # droga do parku × (czułość 0,8: Zielona Góra 2,18 / 2,72 km)
+    "female_share_alone": 0.34,        # Moduł 7: udział kobiet wśród osób samych (Barcelona 66/34)
+    "female_share_with_child": 0.6,    # Moduł 7: udział kobiet wśród dorosłych w grupach z dzieckiem [założenie]
+    "sex_export": False,               # sex_results.csv (wiersz = płeć × profil × przebieg)
     # --- Moduł 5: bank odwiedzających (rotacja; domyślnie wyłączony) ---
     # compat_N = cała pula odwiedzających; w parku średnio bank_present_share z nich, reszta czeka w banku.
     # Wyjście z parku nie kasuje agenta: zachowuje strategię i całą pamięć partnerów.
@@ -387,6 +398,18 @@ GUI_PARAMETERS = [
         ("speed_factor_child", "Mnożnik prędkości – dziecko"),
         ("fatigue_factor_child", "Mnożnik zmęczenia – dziecko"),
         ("group_export", "Eksport groups_results.csv"),
+    ]),
+    ("Moduł 8 – płeć", [
+        ("sex_on", "Płeć agentów"),
+        ("female_share", "Udział kobiet"),
+        ("female_share_older", "Udział kobiet – starsi"),
+        ("speed_factor_female", "Mnożnik prędkości – kobiety"),
+        ("speed_factor_female_older", "Mnożnik prędkości – starsze kobiety"),
+        ("fatigue_factor_female", "Mnożnik zmęczenia – kobiety"),
+        ("arrival_dist_factor_female", "Mnożnik drogi do parku – kobiety"),
+        ("female_share_alone", "Udział kobiet wśród osób samych (grupy)"),
+        ("female_share_with_child", "Udział kobiet w grupach z dzieckiem"),
+        ("sex_export", "Eksport sex_results.csv"),
     ]),
     ("Moduł 5 – bank odwiedzających", [
         ("bank_on", "Rotacja odwiedzających (bank)"),
@@ -1020,6 +1043,8 @@ class Game:
                 p2.window_kin_given += d21
                 p1.window_kin_received += d21
 
+        if m.sex_rng is not None and p1_move in ("C", "D") and p2_move in ("C", "D"):
+            m.sex_coop_record(p1, p2, p1_move, p2_move)            # Moduł 8: tylko pomiar
         r1, r2 = p1_payoff, p2_payoff
         if kin and P.kin_reward_learners:        # preferencja, nie selekcja - nie w teście Hamiltona
             r1, r2 = p1_payoff + P.family_r * p2_payoff, p2_payoff + P.family_r * p1_payoff
@@ -1100,6 +1125,7 @@ class Player:
         self.group_factor = 1.0       # lider: mnożnik prędkości grupy względem własnej
         self.rest_who = None          # lider: członek, którego zmęczenie zatrzymało grupę
         self.unit_type = None         # "single" | "pair" | "group3" | "with_child" (tylko odwiedzający)
+        self.sex = None               # Moduł 8: "F" | "M" (None = moduł wyłączony)
         self.arrivals = 0
         self.trip_start = 0           # przechodzący: cykl początku przejścia
         self.trip_cycles = 0          # suma cykli zakończonych przejść
@@ -1792,6 +1818,7 @@ class Child:
         self.path = None
         self.path_pos = 0.0
         self.group_lead = None
+        self.sex = None               # Moduł 8 (tylko do raportu)
         self.rest_cycles = self.rest_bouts_n = 0
         self.low_energy_cycles = self.zero_energy_cycles = self.park_cycles = 0
         self.arrival_energy_sum = 0.0
@@ -2025,6 +2052,9 @@ class Model:
         self.group_leads = []         # Moduł 7: liderzy grup (2+ osób)
         self.children = []            # Moduł 7: dzieci (poza players)
         self.group_rows = []          # groups_results.csv
+        self.sex_rng = None           # Moduł 8
+        self.sex_coop = {}            # (moja płeć, płeć partnera) -> [liczba C, liczba ruchów]
+        self.sex_rows = []            # sex_results.csv
         self.group_rng = None
 
         P = self.p
@@ -2116,6 +2146,8 @@ class Model:
             raise ModelError("partner_distance: euclid / network, nie %s" % P.partner_distance)
         if P.group_on:
             self._setup_groups()
+        if P.sex_on and self.sex_rng is None:
+            self._setup_sex()
 
     def _check_profile_params(self):
         """Profile wieku (Z1, Z2, Z13) i tryby przechodzących (Z11): walidacja parametrów."""
@@ -2266,6 +2298,8 @@ class Model:
                 mean = P.arrival_dist_mean_aided
             elif p.frail and P.arrival_dist_mean_frail >= 0:
                 mean = P.arrival_dist_mean_frail
+            if p.sex == "F":                                          # Moduł 8
+                mean *= P.arrival_dist_factor_female
             if rng.random() < P.arrival_transit_share:
                 d = P.arrival_transit_dist
             else:
@@ -2898,11 +2932,108 @@ class Model:
                     c.energy = self.arrival_energy(c, rng)
                 self.children.append(c)
                 lead.grp_children.append(c)
-            n = len(adults) + nchild
-            slow = min([q.speed_factor for q in adults] + [P.speed_factor_child] * nchild)
+        if P.sex_on:
+            self._setup_sex()                                     # Moduł 8: przed prędkością grupy
+        for lead in self.group_leads:
+            adults = [lead] + lead.grp_adults
+            n = len(adults) + len(lead.grp_children)
+            slow = min([q.speed_factor for q in adults] + [c.speed_factor for c in lead.grp_children])
             lead.group_factor = slow / lead.speed_factor * max(0.05, 1.0 - P.group_speed_penalty * (n - 1))
             lead.move_speed = P.player_speed * lead.speed_factor * lead.group_factor
             self._group_sync(lead)
+
+    def _setup_sex(self):
+        """Moduł 8: płeć z osobnego generatora. Starsi (frail, aided) wg female_share_older; z Modułem 7
+        osoby same wg female_share_alone, dorośli w grupach z dzieckiem wg female_share_with_child,
+        reszta tak, by udział wśród młodszych dorosłych wynosił female_share. Kobiety: prędkość ×
+        speed_factor_female(_older) (tylko pieszo), zmęczenie × fatigue_factor_female, droga × arrival_dist_factor_female."""
+        P = self.p
+        for k in ("female_share", "female_share_older", "female_share_alone", "female_share_with_child"):
+            if not 0.0 <= getattr(P, k) <= 1.0:
+                raise ModelError("%s w [0, 1]: %s" % (k, getattr(P, k)))
+        for k in ("speed_factor_female", "speed_factor_female_older"):
+            if getattr(P, k) <= 0:
+                raise ModelError("%s > 0: %s" % (k, getattr(P, k)))
+        if P.fatigue_factor_female < 0 or P.arrival_dist_factor_female < 0:
+            raise ModelError("fatigue_factor_female i arrival_dist_factor_female >= 0")
+        rng = self.sex_rng = random.Random(zlib.crc32(("sex-%d" % self.seed).encode()))
+        older = [p for p in self.players if p.frail or p.aided]
+        young = [p for p in self.players if not (p.frail or p.aided)]
+        share = {p: P.female_share for p in young}
+        if self.group_rng is not None:                            # Moduł 7: skład wg typu jednostki
+            alone = [p for p in young if p.unit_type == "single"]
+            kid = [p for p in young if p.unit_type == "with_child"]
+            rest = [p for p in young if p.unit_type not in ("single", "with_child")]
+            for p in alone:
+                share[p] = P.female_share_alone
+            for p in kid:
+                share[p] = P.female_share_with_child
+            if rest:
+                r = (P.female_share * len(young) - P.female_share_alone * len(alone)
+                     - P.female_share_with_child * len(kid)) / len(rest)
+                r = min(1.0, max(0.0, r))
+                if not (0.0 < r < 1.0) and len(young) > 0:
+                    self.warnings.append("Moduł 8: udział kobiet w pozostałych grupach obcięty do %.2f." % r)
+                for p in rest:
+                    share[p] = r
+        for p in self.players:                                    # jedno losowanie na gracza, w kolejności
+            u = rng.random()
+            p.sex = "F" if u < (P.female_share_older if (p.frail or p.aided) else share[p]) else "M"
+        for c in self.children:
+            c.sex = "F" if rng.random() < 0.5 else "M"
+        for p in self.players:
+            if p.sex != "F":
+                continue
+            if p.mode == "walk":
+                p.speed_factor *= P.speed_factor_female_older if (p.frail or p.aided) else P.speed_factor_female
+                p.move_speed = P.player_speed * p.speed_factor
+            if self.rest_next_hop is not None and (P.fatigue_factor_female != 1.0
+                                                   or P.arrival_dist_factor_female != 1.0):
+                p.fatigue *= P.fatigue_factor_female
+                if p.arrivals:                                    # energia startowa z nowym zmęczeniem i drogą
+                    p.arrival_energy_sum -= p.energy
+                    p.arrivals -= 1
+                    p.energy = self.arrival_energy(p, rng)
+
+    def sex_coop_record(self, p1, p2, m1, m2):
+        """Moduł 8 (P-h): udział C wg płci gracza i partnera (bez wpływu na strategie)."""
+        for a, b, mv in ((p1, p2, m1), (p2, p1, m2)):
+            v = self.sex_coop.setdefault((a.sex, b.sex), [0, 0])
+            v[0] += mv == "C"
+            v[1] += 1
+
+    def _reflex_export_sex(self):
+        """sex_results.csv: wiersz = płeć × profil (regular / frail / aided / child)."""
+        P = self.p
+        groups = []
+        for sx in ("F", "M"):
+            for prof in ("regular", "frail", "aided"):
+                ps = [p for p in self.players if p.sex == sx and
+                      (p.aided if prof == "aided" else (p.frail if prof == "frail" else not (p.frail or p.aided)))]
+                groups.append((sx, prof, ps))
+            groups.append((sx, "child", [c for c in self.children if c.sex == sx]))
+        for sx, prof, ps in groups:
+            n = len(ps)
+            if n == 0:
+                continue
+            pc = max(1, sum(p.park_cycles for p in ps))
+            pl = [p for p in ps if isinstance(p, Player)]
+            games = sum(sum(p.met_count.values()) for p in pl)
+            same = self.sex_coop.get((sx, sx), [0, 0])
+            other = self.sex_coop.get((sx, "M" if sx == "F" else "F"), [0, 0])
+            units = [p for p in pl if p.unit_type is not None]
+            self.sex_rows.append([P.variant_name, self.seed, sx, prof, n,
+                                  sum(p.speed_factor for p in ps) / n,
+                                  sum(p.rest_bouts_n for p in ps) / n,
+                                  sum(p.rest_cycles for p in ps) / pc,
+                                  sum(p.low_energy_cycles for p in ps) / pc,
+                                  games / len(pl) if pl else "n/a",
+                                  (same[0] / same[1] if same[1] else "n/a") if prof != "child" else "n/a",
+                                  (other[0] / other[1] if other[1] else "n/a") if prof != "child" else "n/a",
+                                  (sum(1 for p in units if p.unit_type == "single") / len(units)) if units else "n/a",
+                                  P.female_share, P.female_share_older, P.speed_factor_female,
+                                  P.speed_factor_female_older, P.fatigue_factor_female, P.arrival_dist_factor_female,
+                                  P.female_share_alone, P.female_share_with_child])
 
     def _group_sync(self, lead):
         """Członkowie i dzieci w tym samym miejscu sieci co lider (bez szyku: odstęp 0,5–0,8 m << vision_radius)."""
@@ -3477,6 +3608,8 @@ class Model:
             self._reflex_export_thermal()
         if P.group_export and self.group_rng is not None and self.cycle == P.end_cycle:
             self._reflex_export_groups()
+        if P.sex_export and self.sex_rng is not None and self.cycle == P.end_cycle:
+            self._reflex_export_sex()
         if P.regression_export and self.cycle == P.regression_cycle:
             self._reflex_fingerprint()
         if P.perf_log and self.cycle % P.perf_interval == 0:
@@ -3613,6 +3746,10 @@ THERMAL_HEADER = ["variant_name", "seed", "group", "n_agents", "rest_bouts_per_a
                   "utci_heat_threshold", "k_heat_regular", "k_heat_frail", "k_heat_aided", "path_shade_default",
                   "zones_with_sun_data", "edges_with_shade_data"]
 
+SEX_HEADER = ["variant_name", "seed", "sex", "profile", "n_agents", "mean_speed_factor", "rest_bouts_per_agent",
+              "rest_cycle_share", "low_energy_share", "games_per_agent", "coop_with_same_sex", "coop_with_other_sex",
+              "share_alone", "female_share", "female_share_older", "speed_factor_female", "speed_factor_female_older",
+              "fatigue_factor_female", "arrival_dist_factor_female", "female_share_alone", "female_share_with_child"]
 GROUP_HEADER = ["variant_name", "seed", "unit_type", "n_units", "n_persons", "n_children",
                 "mean_unit_speed_factor", "rest_bouts_per_person", "rest_cycle_share", "low_energy_share",
                 "zero_energy_share", "share_rests_with_strangers", "games_per_adult", "repeat_game_share",
@@ -3621,6 +3758,7 @@ GROUP_HEADER = ["variant_name", "seed", "unit_type", "n_units", "n_persons", "n_
 
 CSV_HEADERS = {
     "groups_results.csv": GROUP_HEADER,
+    "sex_results.csv": SEX_HEADER,
     "thermal_results.csv": THERMAL_HEADER,
     "profiles_results.csv": PROFILE_HEADER,
     "bench_results.csv": BENCH_HEADER,
@@ -3870,6 +4008,7 @@ class BatchRun:
         self.bench_rows = []
         self.thermal_rows = []
         self.group_rows = []
+        self.sex_rows = []
         self.done = 0
         self.current = None
 
@@ -3908,6 +4047,7 @@ class BatchRun:
                 self.bench_rows += m.bench_rows
                 self.thermal_rows += m.thermal_rows
                 self.group_rows += m.group_rows
+                self.sex_rows += m.sex_rows
                 self.done += 1
                 self.current = None
         return self.done >= len(self.jobs)
@@ -3924,7 +4064,7 @@ BATCH_OUTPUTS = [("ablation_results.csv", "ablation_rows"), ("regression_fingerp
                  ("compat_results.csv", "compat_rows"), ("encounter_cells.csv", "encounter_rows"),
                  ("family_timeseries.csv", "family_rows"), ("profiles_results.csv", "profile_rows"),
                  ("bench_results.csv", "bench_rows"), ("thermal_results.csv", "thermal_rows"),
-                 ("groups_results.csv", "group_rows")]
+                 ("groups_results.csv", "group_rows"), ("sex_results.csv", "sex_rows")]
 
 
 def batch_outputs(b):
@@ -5663,6 +5803,69 @@ def t_group_kin_blocked():
     except ModelError:
         return
     raise AssertionError("group_on + kin_on powinno być zablokowane")
+
+
+
+def t_sex_off_is_inert():
+    m = _rest_model(compat_N=60, group_on=True)
+    assert m.sex_rng is None and all(p.sex is None for p in m.players) and all(c.sex is None for c in m.children)
+    m.run(30)
+    assert m.sex_coop == {} and m.sex_rows == []
+
+
+def t_sex_shares_and_speed():
+    m = _rest_model(compat_N=1500, sex_on=True, frail_share=0.2, aided_share=0.1, female_share_older=0.4,
+                    sex_export=True, end_cycle=40)
+    young = [p for p in m.players if not (p.frail or p.aided)]
+    old = [p for p in m.players if p.frail or p.aided]
+    fy = sum(p.sex == "F" for p in young) / len(young)
+    fo = sum(p.sex == "F" for p in old) / len(old)
+    assert abs(fy - 0.5) < 0.05 and abs(fo - 0.4) < 0.07, (fy, fo)
+    P = m.p
+    for p in m.players:
+        base = P.speed_factor_aided if p.aided else (P.speed_factor_frail if p.frail else 1.0)
+        f = (P.speed_factor_female_older if (p.frail or p.aided) else P.speed_factor_female) if p.sex == "F" else 1.0
+        assert abs(p.speed_factor - base * f) < 1e-12 and abs(p.move_speed - P.player_speed * p.speed_factor) < 1e-12
+    m.run(41)
+    assert m.sex_rows and all(len(r) == len(SEX_HEADER) for r in m.sex_rows)
+    assert {r[2] for r in m.sex_rows} == {"F", "M"}
+    assert sum(v[1] for v in m.sex_coop.values()) == 2 * m.nb_game or m.nb_game == 0
+
+
+def t_sex_neutral_factors_keep_run():
+    """Płeć z osobnego generatora: przy mnożnikach 1,0 przebieg (gry, ruchy, energia) taki sam jak bez modułu."""
+    kw = dict(compat_N=120, frail_share=0.3, group_on=True, end_cycle=300)
+    a = _rest_model(**kw)
+    b = _rest_model(sex_on=True, speed_factor_female=1.0, speed_factor_female_older=1.0, **kw)
+    a.run(301)
+    b.run(301)
+    assert a.nb_game == b.nb_game
+    assert [(p._loc, p.score, p.energy) for p in a.players] == [(p._loc, p.score, p.energy) for p in b.players]
+    assert any(p.sex == "F" for p in b.players)
+
+
+def t_sex_group_composition():
+    m = _rest_model(compat_N=3000, group_on=True, sex_on=True, frail_share=0.0)
+    def fem(ps):
+        return sum(p.sex == "F" for p in ps) / len(ps)
+    alone = [p for p in m.players if p.unit_type == "single"]
+    kid = [p for p in m.players if p.unit_type == "with_child"]
+    assert abs(fem(alone) - 0.34) < 0.06 and abs(fem(kid) - 0.6) < 0.06, (fem(alone), fem(kid))
+    assert abs(fem(m.players) - 0.5) < 0.04
+    for lead in m.group_leads:                         # prędkość grupy z prędkościami po płci
+        n = 1 + len(lead.grp_adults) + len(lead.grp_children)
+        slow = min([lead.speed_factor] + [q.speed_factor for q in lead.grp_adults]
+                   + [m.p.speed_factor_child] * len(lead.grp_children))
+        assert abs(lead.move_speed - m.p.player_speed * slow * (1 - m.p.group_speed_penalty * (n - 1))) < 1e-9
+
+
+def t_sex_bad_params_blocked():
+    for kw in (dict(female_share=1.2), dict(speed_factor_female=0.0), dict(fatigue_factor_female=-1.0)):
+        try:
+            _rest_model(compat_N=20, sex_on=True, **kw)
+        except ModelError:
+            continue
+        raise AssertionError("niepoprawne parametry Modułu 8 powinny być zablokowane: %s" % kw)
 
 
 TESTS = [(name[2:], fn) for name, fn in sorted(globals().items()) if name.startswith("t_") and callable(fn)]
