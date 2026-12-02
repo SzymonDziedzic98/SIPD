@@ -173,6 +173,28 @@ DEFAULTS = {
     "bank_on": False,
     "bank_present_share": 0.25,        # oczekiwany udział puli obecny w parku (stan ustalony)
     "bank_mean_stay": 1000,            # średnia długość wizyty w cyklach (rozkład geometryczny)
+    # Moduł 5b: udział w parku zmienny w ciągu dnia i roku (wymaga bank_on; zegar jak w Module 4b)
+    # s(t) = min(1, bank_present_share × visit_month_factors[thermal_month − 1] × visit_hour_factors[godzina])
+    "visit_profile_on": False,
+    # sezon: lato = 1, zima ok. 0,4 (Roemmich i Johnson 2014: zima 0,25 wiosny w Grand Forks;
+    # Sumukadas i in. 2009: luty 0,47 czerwca u 65+); Wrocław łagodniejszy -> założenie
+    "visit_month_factors": [0.4, 0.45, 0.7, 0.95, 1.05, 1.0, 1.0, 1.0, 0.9, 0.75, 0.5, 0.4],
+    # godziny 0–23: szczyt przed południem i późnym popołudniem, spadek w południe (kształt jak Liang 2025,
+    # Mediolan, Strava; wartości to założenie do kalibracji liczeniami w terenie)
+    "visit_hour_factors": [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.2, 0.4, 0.6, 0.8, 1.0, 0.9,
+                           0.7, 0.7, 0.8, 0.9, 1.0, 1.0, 0.9, 0.7, 0.5, 0.3, 0.1, 0.0],
+    # starsi (frail, aided): szczyt rano i przed południem, mniej wieczorem (wzorzec opisowy, wartości założone)
+    "visit_hour_factors_older": [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.3, 0.6, 0.9, 1.0, 1.0, 0.9,
+                                 0.6, 0.5, 0.6, 0.7, 0.7, 0.6, 0.5, 0.3, 0.15, 0.05, 0.0, 0.0],
+    # pogoda (tylko przy thermal_on z plikiem): mnożnik = f(Ta scenariusza) / f(Ta dnia typowego), więc dzień
+    # typowy = 1 (sezon jest już w tabeli miesięcy). f = (1 − cold·max(0, 20 − Ta)) × (1 − heat·max(0, Ta − 25)).
+    # cold 0,016/°C: Klimek i in. 2022 (Ulm, 65+): czas poza domem 166 min przy Tmax ≤ 4,5 °C vs 230 min > 20,5 °C;
+    # próg 25 °C: tamże szczyt czasu chodu ok. 25 °C; heat 0,03/°C (starsi 0,06) to założenie (kierunek: McKenna 2023)
+    "visit_weather_on": True,
+    "visit_cold_slope": 0.016,
+    "visit_heat_t": 25.0,
+    "visit_heat_slope": 0.03,
+    "visit_heat_slope_older": 0.06,
     # --- Moduł 6: ruch z wejściami i celami (movement_mode = "destinations"; domyślnie wyłączony) ---
     # agent wchodzi wejściem, idzie najkrótszą drogą do kolejnych celów, zostaje w każdym na chwilę,
     # potem idzie do najbliższego wejścia i wychodzi (z bankiem: do banku; bez banku: wraca innym wejściem)
@@ -213,9 +235,10 @@ DEFAULTS = {
     "thermal_file": "",                # CSV z thermal_prep.py (scenario, month, hour, t_air, utci_shade, utci_sun, ...)
     "thermal_scenario": "typowy",      # typowy | pogodny | upal
     "thermal_month": 7,
-    "clock_start_hour": 9.0,
-    "clock_end_hour": 18.0,
-    "cycle_seconds": 2.0,              # czas cyklu (2 m na cykl przy ok. 1 m/s)
+    "clock_start_hour": 6.0,           # okno dnia w parku 6–22 (decyzja S 2.12: przebieg = cały dzień)
+    "clock_end_hour": 22.0,
+    "thermal_full_day": True,          # przy thermal_on: end_cycle = jedno okno dnia (bez zawijania zegara)
+    "cycle_seconds": 1.5,              # czas cyklu (2 m na cykl = ok. 1,33 m/s; jak suplement CEUS)
     "thermal_t_air": 20.0,             # bez pliku: stała temperatura powietrza
     "thermal_sun_gain": 8.0,           # bez pliku: UTCI w słońcu = t_air + sun_gain (założenie)
     "thermal_leaf_on": True,           # bez pliku: liście na drzewach
@@ -372,6 +395,7 @@ GUI_PARAMETERS = [
         ("bank_on", "Rotacja odwiedzających (bank)"),
         ("bank_present_share", "Udział puli obecny w parku"),
         ("bank_mean_stay", "Średnia długość wizyty (cykle)"),
+        ("visit_profile_on", "Liczba odwiedzających zależna od godziny i miesiąca"),
     ]),
     ("Moduł 6 – wejścia i cele ruchu", [
         ("movement_mode", "Tryb ruchu (default / destinations)"),
@@ -402,6 +426,7 @@ GUI_PARAMETERS = [
         ("thermal_file", "Plik godzinowy (CSV z thermal_prep.py)"),
         ("thermal_scenario", "Scenariusz pogody"), ("thermal_month", "Miesiąc"),
         ("clock_start_hour", "Zegar: początek okna (h)"), ("clock_end_hour", "Zegar: koniec okna (h)"),
+        ("thermal_full_day", "Przebieg = cały dzień (end_cycle z okna)"),
         ("cycle_seconds", "Długość cyklu (s)"),
         ("thermal_t_air", "Temperatura bez pliku (°C)"), ("thermal_sun_gain", "UTCI słońce - cień bez pliku"),
         ("thermal_leaf_on", "Liście bez pliku"),
@@ -1703,11 +1728,16 @@ class ThermalEnv:
         if P.clock_end_hour <= P.clock_start_hour or P.cycle_seconds <= 0 or P.shade_slope <= 0:
             raise ModelError("Moduł 4b: clock_end_hour > clock_start_hour, cycle_seconds > 0, shade_slope > 0.")
         self.rows = None
+        self.t_typ = {}                           # Moduł 5b: Ta dnia typowego (godzina -> °C), punkt odniesienia
         if P.thermal_file:
             self.rows = {}
             with open(P.thermal_file, encoding="utf-8") as f:
                 for r in csv.DictReader(f):
-                    if r["scenario"] == P.thermal_scenario and int(r["month"]) == int(P.thermal_month):
+                    if int(r["month"]) != int(P.thermal_month):
+                        continue
+                    if r["scenario"] == "typowy":
+                        self.t_typ[int(r["hour"])] = float(r["t_air"])
+                    if r["scenario"] == P.thermal_scenario:
                         self.rows[int(r["hour"])] = (float(r["t_air"]), float(r["utci_shade"]),
                                                      float(r["utci_sun"]), int(r["leaf_on"]) == 1)
             if not self.rows:
@@ -1989,6 +2019,9 @@ class Model:
             self.thermal = ThermalEnv(self)
         if P.bank_on:
             self._setup_bank()
+        if (P.thermal_on or (P.bank_on and P.visit_profile_on)) and P.thermal_full_day:
+            # jeden przebieg = jedno okno dnia (Moduły 4b i 5b)
+            P.end_cycle = int(math.ceil((P.clock_end_hour - P.clock_start_hour) * 3600.0 / P.cycle_seconds))
         if P.movement_mode == "destinations":
             self._setup_destinations()
         elif P.movement_mode not in ("default", "schelling"):
@@ -2486,13 +2519,43 @@ class Model:
             comp = self.network.largest_component() if P.network_cleanup else [v for v in self.network.adj
                                                                                if self.network.adj[v]]
             self.bank_nodes = sorted(comp)
-        k = int(round(P.bank_present_share * len(self.players)))
-        present = set(self.bank_rng.sample(range(len(self.players)), k))
+        if P.visit_profile_on:
+            if len(P.visit_month_factors) != 12 or len(P.visit_hour_factors) != 24:
+                raise ModelError("Moduł 5b: visit_month_factors ma 12 wartości, visit_hour_factors 24.")
+            if P.clock_end_hour <= P.clock_start_hour or P.cycle_seconds <= 0:
+                raise ModelError("Moduł 5b: clock_end_hour > clock_start_hour, cycle_seconds > 0.")
+            if len(P.visit_hour_factors_older) != 24:
+                raise ModelError("Moduł 5b: visit_hour_factors_older ma 24 wartości.")
+            present = {p.idx for p in self.players if self.bank_rng.random() < self.bank_share(0, p.frail or p.aided)}
+        else:
+            k = int(round(P.bank_present_share * len(self.players)))
+            present = set(self.bank_rng.sample(range(len(self.players)), k))
         for p in self.players:
             if p.idx in present:
                 p.visit_no = 1
             else:
                 self._bank_leave(p)
+
+    def bank_share(self, cycle, older=False):
+        """Docelowy udział puli w parku; przy visit_profile_on zależny od miesiąca, godziny (osobny profil
+        starszych: frail, aided) i pogody (Ta scenariusza względem dnia typowego, przy thermal_on z plikiem)."""
+        P = self.p
+        if not P.visit_profile_on:
+            return P.bank_present_share
+        span = P.clock_end_hour - P.clock_start_hour
+        h = int(P.clock_start_hour + (cycle * P.cycle_seconds / 3600.0) % span) % 24
+        hours = P.visit_hour_factors_older if older else P.visit_hour_factors
+        f = P.visit_month_factors[(P.thermal_month - 1) % 12] * hours[h]
+        th = self.thermal
+        if P.visit_weather_on and th is not None and th.rows is not None and h in th.rows and h in th.t_typ:
+            f *= self.visit_weather(th.rows[h][0], older) / self.visit_weather(th.t_typ[h], older)
+        return min(1.0, P.bank_present_share * f)
+
+    def visit_weather(self, ta, older):
+        P = self.p
+        heat = P.visit_heat_slope_older if older else P.visit_heat_slope
+        return (max(0.05, 1.0 - P.visit_cold_slope * max(0.0, 20.0 - ta))
+                * max(0.05, 1.0 - heat * max(0.0, ta - P.visit_heat_t)))
 
     def _bank_leave(self, p):
         p.in_park = False
@@ -2521,11 +2584,19 @@ class Model:
         ustalonym w parku był udział bank_present_share puli."""
         P, rng = self.p, self.bank_rng
         q_leave = 1.0 / P.bank_mean_stay
-        s = P.bank_present_share
-        q_return = 1.0 if s >= 1.0 else min(1.0, q_leave * s / (1.0 - s))
-        if self.dest_hops is not None and self.exit_walk_n and s < 1.0:   # Moduł 6: wizyta = pobyt + marsz do wyjścia
-            q_return = min(1.0, s / ((1.0 - s) * (P.bank_mean_stay + self.exit_walk_sum / self.exit_walk_n)))
+
+        def q_ret(s):
+            q = 1.0 if s >= 1.0 else min(1.0, q_leave * s / (1.0 - s))
+            if self.dest_hops is not None and self.exit_walk_n and s < 1.0:   # Moduł 6: wizyta = pobyt + marsz
+                q = min(1.0, s / ((1.0 - s) * (P.bank_mean_stay + self.exit_walk_sum / self.exit_walk_n)))
+            return q
+        s_reg = self.bank_share(self.cycle)
+        sq = {False: (s_reg, q_ret(s_reg))}
+        if P.visit_profile_on:                  # Moduł 5b: osobny udział dla starszych (frail, aided)
+            s_old = self.bank_share(self.cycle, True)
+            sq[True] = (s_old, q_ret(s_old))
         for p in self.players:
+            s, q_return = sq[P.visit_profile_on and (p.frail or p.aided)]
             if p.in_park:
                 if self.dest_hops is not None:          # Moduł 6: koniec wizyty = marsz do wyjścia
                     if p.through:                       # przechodzący wychodzi, gdy dojdzie
@@ -5279,10 +5350,72 @@ def t_thermal_t3_heat_factor_and_shade():
 
 
 def t_thermal_export_rows():
-    m = _rest_model(compat_N=60, frail_share=0.3, thermal_on=True, thermal_export=True, end_cycle=200)
+    m = _rest_model(compat_N=60, frail_share=0.3, thermal_on=True, thermal_export=True, end_cycle=200,
+                    thermal_full_day=False)
     m.run(201)
     assert {r[2] for r in m.thermal_rows} >= {"regular", "frail"}
     assert all(len(r) == len(THERMAL_HEADER) for r in m.thermal_rows)
+
+
+def t_thermal_full_day_sets_end_cycle():
+    # przebieg = jedno okno dnia: 6–22 h przy 1,5 s = 38 400 cykli; zegar dochodzi do 21 h, bez zawijania
+    m = _rest_model(compat_N=20, thermal_on=True)
+    assert m.p.end_cycle == 38400, m.p.end_cycle
+    m.thermal.update(0)
+    assert m.thermal.hour == 6, m.thermal.hour
+    m.thermal.update(m.p.end_cycle - 1)
+    assert m.thermal.hour == 21, m.thermal.hour
+    off = _rest_model(compat_N=20, thermal_on=True, thermal_full_day=False, end_cycle=500)
+    assert off.p.end_cycle == 500
+
+def t_visit_profile_off_is_inert():
+    a, b = _bank_model(), _bank_model(visit_profile_on=False, visit_month_factors=[0.1] * 12)
+    a.run(300); b.run(300)
+    assert a.bank_metrics() == b.bank_metrics() and a.p.end_cycle == b.p.end_cycle
+
+
+def t_visit_profile_share_follows_hour_and_month():
+    m = _bank_model(visit_profile_on=True, thermal_month=1, bank_present_share=0.5)
+    assert m.p.end_cycle == 38400                       # przebieg = cały dzień 6–22 h
+    assert abs(m.bank_share(0) - 0.5 * 0.4 * 0.2) < 1e-12           # 6:00, styczeń
+    c10 = int(4 * 3600 / m.p.cycle_seconds)                          # 10:00
+    assert abs(m.bank_share(c10) - 0.5 * 0.4 * 1.0) < 1e-12
+    july = _bank_model(visit_profile_on=True, thermal_month=7, bank_present_share=0.5)
+    assert abs(july.bank_share(c10) - 0.5) < 1e-12
+    try:
+        _bank_model(visit_profile_on=True, visit_hour_factors=[1.0] * 23)
+        assert False, "zła długość tabeli godzin nie została odrzucona"
+    except ModelError:
+        pass
+
+
+def t_visit_profile_older_and_weather():
+    c10 = int(4 * 3600 / 1.5)                                        # 10:00
+    m = _bank_model(visit_profile_on=True, thermal_month=7, bank_present_share=0.5)
+    assert m.bank_share(c10, True) == 0.5 * 1.0 and m.bank_share(int(13 * 3600 / 1.5), True) < m.bank_share(int(13 * 3600 / 1.5))
+    f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parki", "termika", "thermal_hourly.csv")
+    kw = dict(compat_N=40, bank_on=True, bank_present_share=0.5, visit_profile_on=True, thermal_on=True,
+              thermal_file=f, thermal_month=7)
+    typ, hot = _rest_model(thermal_scenario="typowy", **kw), _rest_model(thermal_scenario="upal", **kw)
+    c15 = int(9 * 3600 / 1.5)                                        # 15:00, szczyt upału
+    assert abs(typ.bank_share(c15) - 0.5 * 0.9) < 1e-9               # dzień typowy: mnożnik pogody = 1
+    r_reg, r_old = hot.bank_share(c15) / typ.bank_share(c15), hot.bank_share(c15, True) / typ.bank_share(c15, True)
+    assert r_old < r_reg < 1.0, (r_reg, r_old)                       # upał: mniej ludzi, starszych jeszcze mniej
+
+
+def t_visit_profile_presence_tracks_target():
+    # obecność w parku podąża za profilem: o 10:00 więcej osób niż o 6:00 (krótkie wizyty, szybkie dopasowanie)
+    m = _bank_model(compat_N=200, visit_profile_on=True, thermal_month=7, bank_present_share=0.5, bank_mean_stay=50)
+    early = []
+    while m.cycle < 400:
+        m.step(); early.append(sum(p.in_park for p in m.players))
+    while m.cycle < int(4 * 3600 / m.p.cycle_seconds):
+        m.step()
+    late = []
+    for _ in range(400):
+        m.step(); late.append(sum(p.in_park for p in m.players))
+    assert sum(late) / len(late) > 3 * sum(early[100:]) / len(early[100:]), (sum(early), sum(late))
+
 
 TESTS = [(name[2:], fn) for name, fn in sorted(globals().items()) if name.startswith("t_") and callable(fn)]
 

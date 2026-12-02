@@ -440,9 +440,10 @@ global {
 	string thermal_file <- "";             // CSV z thermal_prep.py (scenario, month, hour, t_air, utci_shade, utci_sun, ...)
 	string thermal_scenario <- "typowy";   // typowy | pogodny | upal
 	int thermal_month <- 7;
-	float clock_start_hour <- 9.0;
-	float clock_end_hour <- 18.0;
-	float cycle_seconds <- 2.0;            // czas cyklu (2 m na cykl przy ok. 1 m/s)
+	float clock_start_hour <- 6.0;          // okno dnia w parku 6–22 (decyzja S 2.12: przebieg = cały dzień)
+	float clock_end_hour <- 22.0;
+	bool thermal_full_day <- true;          // przy thermal_on: end_cycle = jedno okno dnia (bez zawijania zegara)
+	float cycle_seconds <- 1.5;            // czas cyklu (2 m na cykl = ok. 1,33 m/s; jak suplement CEUS)
 	float thermal_t_air <- 20.0;           // bez pliku: stała temperatura powietrza
 	float thermal_sun_gain <- 8.0;         // bez pliku: UTCI w słońcu = t_air + sun_gain (założenie)
 	bool thermal_leaf_on <- true;          // bez pliku: liście na drzewach
@@ -463,6 +464,7 @@ global {
 	bool thermal_export <- false;          // thermal_results.csv
 	bool thermal_active <- false;
 	map<int, list<float>> th_rows <- [];       // godzina -> [t_air, utci_shade, utci_sun, leaf_on]
+	map<int, float> th_t_typ <- [];            // Moduł 5b: godzina -> Ta dnia typowego (odniesienie)
 	map<int, list<float>> th_zone_sun <- [];   // węzeł strefy -> [sun_summer, sun_spring] (średnia ławek)
 	map<string, list<float>> th_edge_shade <- [];  // "a_b" (a < b) -> [shade, shade_leafless]
 	int th_hour <- -1;
@@ -481,6 +483,24 @@ global {
 	bool bank_on <- false;
 	float bank_present_share <- 0.25;
 	int bank_mean_stay <- 1000;            // średnia długość wizyty (cykle, rozkład geometryczny)
+	// Moduł 5b: udział w parku zmienny w ciągu dnia i roku (wymaga bank_on; zegar jak w Module 4b)
+	// s(t) = min(1, bank_present_share × visit_month_factors[thermal_month − 1] × visit_hour_factors[godzina])
+	bool visit_profile_on <- false;
+	// sezon: lato = 1, zima ok. 0,4 (Roemmich i Johnson 2014; Sumukadas i in. 2009; Wrocław łagodniejszy -> założenie)
+	list<float> visit_month_factors <- [0.4, 0.45, 0.7, 0.95, 1.05, 1.0, 1.0, 1.0, 0.9, 0.75, 0.5, 0.4];
+	// godziny 0–23: szczyt przed południem i późnym popołudniem (kształt jak Liang 2025; wartości założone)
+	list<float> visit_hour_factors <- [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.2, 0.4, 0.6, 0.8, 1.0, 0.9,
+		0.7, 0.7, 0.8, 0.9, 1.0, 1.0, 0.9, 0.7, 0.5, 0.3, 0.1, 0.0];
+	// starsi (frail, aided): szczyt rano i przed południem (wzorzec opisowy, wartości założone)
+	list<float> visit_hour_factors_older <- [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.3, 0.6, 0.9, 1.0, 1.0, 0.9,
+		0.6, 0.5, 0.6, 0.7, 0.7, 0.6, 0.5, 0.3, 0.15, 0.05, 0.0, 0.0];
+	// pogoda (przy thermal_on z plikiem): f(Ta scenariusza) / f(Ta dnia typowego), dzień typowy = 1
+	// f = (1 − cold·max(0, 20 − Ta)) × (1 − heat·max(0, Ta − 25)); cold z Klimek i in. 2022, heat założone
+	bool visit_weather_on <- true;
+	float visit_cold_slope <- 0.016;
+	float visit_heat_t <- 25.0;
+	float visit_heat_slope <- 0.03;
+	float visit_heat_slope_older <- 0.06;
 	bool bank_active <- false;
 	list<point> bank_nodes <- [];
 	float bank_present_sum <- 0.0;
@@ -753,9 +773,13 @@ global {
 		}
 		if !rest_active { return; }
 		th_rows <- [];
+		th_t_typ <- [];
 		if thermal_file != "" {
 			matrix mx <- matrix(csv_file(thermal_file, ",", true));
 			loop r from: 0 to: mx.rows - 1 {
+				if string(mx[0, r]) = "typowy" and int(mx[1, r]) = thermal_month {
+					th_t_typ[int(mx[2, r])] <- float(mx[3, r]);
+				}
 				if string(mx[0, r]) = thermal_scenario and int(mx[1, r]) = thermal_month {
 					th_rows[int(mx[2, r])] <- [float(mx[3, r]), float(mx[4, r]), float(mx[5, r]), float(mx[7, r])];
 				}
@@ -894,8 +918,25 @@ global {
 		if real_env and !well_mixed {
 			bank_nodes <- (network_cleanup ? placement_vertices : nodes) where (!empty(nadj[node_idx[each]]));
 		}
-		int k <- round(bank_present_share * length(player));
-		list<player> present <- k among list(player);
+		if visit_profile_on {
+			if length(visit_month_factors) != 12 or length(visit_hour_factors) != 24 {
+				error "Moduł 5b: visit_month_factors ma 12 wartości, visit_hour_factors 24.";
+			}
+			if clock_end_hour <= clock_start_hour or cycle_seconds <= 0 {
+				error "Moduł 5b: clock_end_hour > clock_start_hour, cycle_seconds > 0.";
+			}
+		}
+		list<player> present;
+		if visit_profile_on {
+			if length(visit_hour_factors_older) != 24 { error "Moduł 5b: visit_hour_factors_older ma 24 wartości."; }
+			present <- [];
+			loop pp over: list(player) {
+				if flip(bank_share(0, pp.frail or pp.aided)) { present << pp; }
+			}
+		} else {
+			int k <- round(bank_present_share * length(player));
+			present <- k among list(player);
+		}
 		ask player {
 			if self in present { visit_no <- 1; } else { do bank_leave(); }
 		}
@@ -903,14 +944,43 @@ global {
 
 	// Moduł 5: w parku odejście z p = 1/stay; w banku powrót z p dobranym tak, by w stanie ustalonym
 	// w parku był udział bank_present_share puli (jak _reflex_visitor_bank w porcie)
+	// docelowy udział puli w parku; przy visit_profile_on zależny od miesiąca i godziny (jak bank_share w porcie)
+	float bank_share (int cyc, bool older) {
+		if !visit_profile_on { return bank_present_share; }
+		float span <- clock_end_hour - clock_start_hour;
+		float x <- cyc * cycle_seconds / 3600.0;
+		int h <- int(clock_start_hour + (x - span * floor(x / span))) mod 24;
+		list<float> hours <- older ? visit_hour_factors_older : visit_hour_factors;
+		float f <- visit_month_factors[(thermal_month - 1) mod 12] * hours[h];
+		if visit_weather_on and thermal_active and (th_rows contains_key h) and (th_t_typ contains_key h) {
+			f <- f * visit_weather(th_rows[h][0], older) / visit_weather(th_t_typ[h], older);
+		}
+		return min(1.0, bank_present_share * f);
+	}
+
+	float visit_weather (float ta, bool older) {
+		float heat <- older ? visit_heat_slope_older : visit_heat_slope;
+		return max(0.05, 1.0 - visit_cold_slope * max(0.0, 20.0 - ta)) * max(0.05, 1.0 - heat * max(0.0, ta - visit_heat_t));
+	}
+
+	float bank_q_return (float sh, float q_leave) {
+		float q <- sh >= 1.0 ? 1.0 : min(1.0, q_leave * sh / (1.0 - sh));
+		if dest_active and exit_walk_n > 0 and sh < 1.0 {
+			q <- min(1.0, sh / ((1.0 - sh) * (bank_mean_stay + exit_walk_sum / exit_walk_n)));
+		}
+		return q;
+	}
+
 	action visitor_bank_step {
 		float q_leave <- 1.0 / bank_mean_stay;
-		float sh <- bank_present_share;
-		float q_return <- sh >= 1.0 ? 1.0 : min(1.0, q_leave * sh / (1.0 - sh));
-		if dest_active and exit_walk_n > 0 and sh < 1.0 {
-			q_return <- min(1.0, sh / ((1.0 - sh) * (bank_mean_stay + exit_walk_sum / exit_walk_n)));
-		}
+		float sh_reg <- bank_share(cycle, false);
+		float q_reg <- bank_q_return(sh_reg, q_leave);
+		float sh_old <- visit_profile_on ? bank_share(cycle, true) : sh_reg;   // Moduł 5b: starsi osobno
+		float q_old <- visit_profile_on ? bank_q_return(sh_old, q_leave) : q_reg;
 		ask player {
+			bool old <- visit_profile_on and (frail or aided);
+			float sh <- old ? sh_old : sh_reg;
+			float q_return <- old ? q_old : q_reg;
 			if in_park {
 				if dest_active {
 					if !through and !wants_exit and sh < 1.0 and flip(q_leave) {
@@ -1950,6 +2020,10 @@ Aktualnie : T=" + payoff_T + " R=" + payoff_R + " P=" + payoff_P + " S=" + payof
 		if bank_on {
 			do setup_bank();
 			create bank_keeper;
+		}
+		if (thermal_on or (bank_on and visit_profile_on)) and thermal_full_day {
+			// jeden przebieg = jedno okno dnia (Moduły 4b i 5b)
+			end_cycle <- int(ceil((clock_end_hour - clock_start_hour) * 3600.0 / cycle_seconds));
 		}
 		if movement_mode = "destinations" {
 			do setup_destinations();
@@ -3381,6 +3455,8 @@ experiment PD type: gui {
 	parameter "Miesiąc" var: thermal_month min: 1 max: 12 category: "Moduł 4b – temperatura i ławki";
 	parameter "Zegar: początek okna (h)" var: clock_start_hour category: "Moduł 4b – temperatura i ławki";
 	parameter "Zegar: koniec okna (h)" var: clock_end_hour category: "Moduł 4b – temperatura i ławki";
+	parameter "Przebieg = cały dzień (end_cycle z okna)" var: thermal_full_day category: "Moduł 4b – temperatura i ławki";
+	parameter "Liczba odwiedzających zależna od godziny i miesiąca" var: visit_profile_on category: "Moduł 5b – odwiedzający w ciągu dnia i roku";
 	parameter "Długość cyklu (s)" var: cycle_seconds category: "Moduł 4b – temperatura i ławki";
 	parameter "T50: połowa chce cienia (°C)" var: shade_t50 category: "Moduł 4b – temperatura i ławki";
 	parameter "Waga dopasowania cieplnego ławki" var: bench_thermal_w category: "Moduł 4b – temperatura i ławki";
