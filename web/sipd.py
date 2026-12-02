@@ -158,6 +158,15 @@ DEFAULTS = {
     "arrival_transit_share": 0.0,      # udział przyjazdów komunikacją lub autem (droga arrival_transit_dist)
     "arrival_transit_dist": 50.0,
     "profile_export": False,           # profiles_results.csv (wiersz = profil lub tryb × przebieg)
+    # --- Moduł 4c: wybór ławki (L1–L3; działa tylko przy rest_on; domyślnie wyłączony) ---
+    # zmęczony agent wybiera ławkę z wolnym miejscem: woli pustą, unika siadania tuż obok obcego;
+    # literatura i założenia: doktorat/profile_agentow/wybor_miejsca_na_lawce_2026-12-01.md
+    "bench_choice_on": False,
+    "bench_seats": 3,                  # L1: miejsca na ławce (strefa z pliku: × liczba ławek przy węźle)
+    "bench_empty_detour_m": 30.0,      # L2: ile metrów dłuższej drogi agent nadłoży do pustej ławki [założenie]
+    "bench_empty_detour_aided_m": 10.0,  # L2: to samo dla aided (z laską) [założenie]
+    "bench_adjacent_penalty_m": 200.0,   # L3: kara (m) za ławkę, na której trzeba siąść tuż obok obcego
+    "bench_export": False,             # bench_results.csv (wiersz = profil × przebieg)
     # --- Moduł 5: bank odwiedzających (rotacja; domyślnie wyłączony) ---
     # compat_N = cała pula odwiedzających; w parku średnio bank_present_share z nich, reszta czeka w banku.
     # Wyjście z parku nie kasuje agenta: zachowuje strategię i całą pamięć partnerów.
@@ -320,6 +329,14 @@ GUI_PARAMETERS = [
         ("arrival_transit_share", "Udział przyjazdów komunikacją"),
         ("arrival_transit_dist", "Droga od przystanku (m)"),
         ("profile_export", "Eksport profiles_results.csv"),
+    ]),
+    ("Moduł 4c – wybór ławki", [
+        ("bench_choice_on", "Wybór ławki (pusta najpierw, odstęp od obcych)"),
+        ("bench_seats", "Miejsca na ławce"),
+        ("bench_empty_detour_m", "Nadłożenie drogi do pustej ławki (m)"),
+        ("bench_empty_detour_aided_m", "Nadłożenie do pustej ławki – z laską (m)"),
+        ("bench_adjacent_penalty_m", "Kara za miejsce tuż obok obcego (m)"),
+        ("bench_export", "Eksport bench_results.csv"),
     ]),
     ("Moduł 5 – bank odwiedzających", [
         ("bank_on", "Rotacja odwiedzających (bank)"),
@@ -988,6 +1005,7 @@ class Player:
         self.zero_energy_cycles = 0   # cykle marszu z energią 0
         self.park_cycles = 0          # cykle w parku
         self.arrival_energy_sum = 0.0 # suma energii przy wejściach
+        self.bench_n = [0, 0, 0, 0]   # Moduł 4c: odpoczynki na ławce pustej / z odstępem / tuż obok obcego / pełnej
         self.arrivals = 0
         self.trip_start = 0           # przechodzący: cykl początku przejścia
         self.trip_cycles = 0          # suma cykli zakończonych przejść
@@ -1366,6 +1384,12 @@ class Player:
             if hop is not None and hop in candidates:
                 return hop                 # Moduł 6: najkrótsza droga do celu albo wyjścia
         if self.model.rest_next_hop is not None and self.energy < self.model.p.rest_threshold:
+            if self.model.bench_hops is not None:     # Moduł 4c: droga do wybranej ławki
+                z = self.model.bench_target(self)
+                if z is not None:
+                    hop = self.model.bench_hops[z].get(self.current_node)
+                    if hop is not None and hop in candidates:
+                        return hop
             hop = self.model.rest_next_hop.get(self.current_node)
             if hop is not None and hop in candidates:
                 return hop                 # najkrótsza droga do najbliższej strefy
@@ -1450,7 +1474,7 @@ class Player:
         if m.dest_hops is not None and self.goal is not None and m.dest_at_goal(self):
             return True
         return (m.rest_next_hop is not None and self.energy < m.p.rest_threshold
-                and self.current_node in m.rest_zone_set)
+                and self.current_node in m.rest_zone_set and m.bench_can_sit(self))
 
     def reflex_wander(self):
         rng = self.model.rng
@@ -1517,7 +1541,9 @@ class Player:
                 self.resting = False
             return self.resting
         if (self.energy < P.rest_threshold and self.current_node in m.rest_zone_set
-                and (self.target_node is None or self._at_target())):
+                and (self.target_node is None or self._at_target()) and m.bench_can_sit(self)):
+            if m.bench_hops is not None:
+                self.bench_n[m.bench_seat_kind(self)] += 1
             self.resting = True
             self.rest_cycles += 1
             self.rest_bouts_n += 1
@@ -1638,6 +1664,11 @@ class Model:
         self.rest_zones = []
         self.rest_zone_set = frozenset()
         self.rest_games = self.rest_bouts = 0
+        self.bench_hops = None        # Moduł 4c: strefa -> {węzeł: następny węzeł w stronę tej strefy}
+        self.bench_dist = None        # strefa -> {węzeł: odległość po sieci}
+        self.bench_cap = {}           # strefa -> liczba miejsc
+        self.zone_mult = {}           # strefa z pliku -> liczba ławek przy węźle
+        self.bench_rows = []          # bench_results.csv
         self.bank_rng = None          # Moduł 5: osobny generator rotacji
         self.bank_nodes = []
         self.dest_hops = None         # Moduł 6: cel -> {węzeł: następny węzeł}; "exit" -> do najbliższego wejścia
@@ -1768,6 +1799,8 @@ class Model:
             raise ModelError("arrival_transit_share w [0, 1], arrival_dist_mean i arrival_transit_dist >= 0")
         if (P.aided_share > 0 or P.speed_factor_frail != 1.0 or P.arrival_energy != "uniform") and not P.rest_on:
             self.warnings.append("Profile wieku działają tylko przy rest_on = true - pominięte.")
+        if P.bench_choice_on and not P.rest_on:
+            self.warnings.append("Moduł 4c (wybór ławki) działa tylko przy rest_on = true - pominięty.")
         if (P.through_run_share + P.through_bike_share > 0) and not (P.movement_mode == "destinations"
                                                                        and P.through_share > 0):
             self.warnings.append("Biegacze i rowerzyści wymagają movement_mode = destinations i through_share > 0.")
@@ -1847,6 +1880,8 @@ class Model:
             walk(g["coordinates"])
             x, y = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
             v = self.network.closest_vertex(self.network.to_local(x, y), largest_only=self.p.network_cleanup)
+            if v is not None:
+                self.zone_mult[v] = self.zone_mult.get(v, 0) + 1
             if v is not None and v not in zones:
                 zones.append(v)
         if not zones:
@@ -1858,6 +1893,8 @@ class Model:
         self.rest_zones = zones
         self.rest_zone_set = frozenset(zones)
         self.rest_next_hop = self._next_hop_to(zones)
+        if P.bench_choice_on:
+            self._setup_benches(zones)
         for p in self.players:
             u = rng.random()                                      # jedno losowanie profilu (jak dotąd)
             p.frail = u < P.frail_share
@@ -2292,7 +2329,7 @@ class Model:
                 sum(p.visit_no for p in self.players) / n,
                 self.bank_cross_visit / max(1, self.bank_games)]
 
-    def _next_hop_to(self, targets, skip=None):
+    def _next_hop_to(self, targets, skip=None, dist_out=None):
         """Dijkstra z wielu źródeł po długościach krawędzi: dla każdego węzła sąsiad bliżej najbliższej strefy.
         skip: krawędzie (a, b) pomijane (obejście dla odwiedzających)."""
         import heapq
@@ -2313,7 +2350,83 @@ class Model:
                     dist[u] = du
                     hop[u] = v
                     heapq.heappush(heap, (du, u))
+        if dist_out is not None:
+            dist_out.update(dist)
         return hop
+
+    # --- Moduł 4c: wybór ławki ------------------------------------------
+    def _setup_benches(self, zones):
+        """Odległości i następne węzły do każdej strefy osobno (Dijkstra z jednego źródła); bez losowań."""
+        P = self.p
+        if int(P.bench_seats) < 1:
+            raise ModelError("bench_seats musi być >= 1, nie %s" % P.bench_seats)
+        self.bench_hops, self.bench_dist = {}, {}
+        for z in zones:
+            d = {}
+            self.bench_hops[z] = self._next_hop_to([z], dist_out=d)
+            self.bench_dist[z] = d
+            self.bench_cap[z] = int(P.bench_seats) * self.zone_mult.get(z, 1)
+
+    def bench_occupancy(self, me):
+        """Strefa -> liczba odpoczywających w parku (bez me)."""
+        occ = {}
+        for q in self.players:
+            if q.resting and q.in_park and q is not me:
+                occ[q.current_node] = occ.get(q.current_node, 0) + 1
+        return occ
+
+    def bench_target(self, p):
+        """L2–L3: ławka o najmniejszym koszcie = droga − nadłożenie do pustej + kara za miejsce tuż obok obcego,
+        tylko z wolnym miejscem; remis -> wcześniejsza na liście stref. None = wszystkie pełne."""
+        P, v = self.p, p.current_node
+        occ = self.bench_occupancy(p)
+        detour = P.bench_empty_detour_aided_m if p.aided else P.bench_empty_detour_m
+        best, best_cost = None, 0.0
+        for z in self.rest_zones:
+            d = self.bench_dist[z].get(v)
+            if d is None:
+                continue
+            o, c = occ.get(z, 0), self.bench_cap[z]
+            if o >= c:
+                continue
+            cost = d
+            if o == 0:
+                cost -= detour
+            if o >= (c + 1) // 2:        # miejsca z odstępem (końce, co drugie) zajęte
+                cost += P.bench_adjacent_penalty_m
+            if best is None or cost < best_cost:
+                best, best_cost = z, cost
+        return best
+
+    def bench_can_sit(self, p):
+        """Czy agent siada w strefie, w której stoi: przy wyłączonym module zawsze (jak dotąd);
+        przy włączonym, gdy to wybrana ławka albo wszystkie ławki są pełne (siada mimo to)."""
+        if self.bench_hops is None:
+            return True
+        t = self.bench_target(p)
+        return t is None or t == p.current_node
+
+    def bench_seat_kind(self, p):
+        """0 = pusta ławka, 1 = miejsce z odstępem, 2 = tuż obok obcego, 3 = ławka pełna (ponad pojemność)."""
+        z = p.current_node
+        o, c = self.bench_occupancy(p).get(z, 0), self.bench_cap[z]
+        return 0 if o == 0 else (1 if o < (c + 1) // 2 else (2 if o < c else 3))
+
+    def _reflex_export_bench(self):
+        """bench_results.csv: wiersz = profil wieku; udziały odpoczynków wg zajętości ławki."""
+        P = self.p
+        for g in ("regular", "frail", "aided"):
+            ps = [p for p in self.players if p.profile() == g]
+            n = len(ps)
+            if n == 0:
+                continue
+            k = [sum(p.bench_n[i] for p in ps) for i in range(4)]
+            b = sum(k)
+            self.bench_rows.append([P.variant_name, self.seed, g, n, b / n]
+                                   + [(x / b if b else "n/a") for x in k]
+                                   + [len(self.rest_zones), sum(self.bench_cap.values()), P.bench_seats,
+                                      P.bench_empty_detour_m, P.bench_empty_detour_aided_m,
+                                      P.bench_adjacent_penalty_m])
 
     def rest_metrics(self):
         """Udział agento-cykli w odpoczynku, udział gier z udziałem odpoczywającego, liczba odpoczynków."""
@@ -2827,6 +2940,8 @@ class Model:
             self._reflex_export_metrics()
         if P.profile_export and self.cycle == P.end_cycle:
             self._reflex_export_profiles()
+        if P.bench_export and self.bench_hops is not None and self.cycle == P.end_cycle:
+            self._reflex_export_bench()
         if P.regression_export and self.cycle == P.regression_cycle:
             self._reflex_fingerprint()
         if P.perf_log and self.cycle % P.perf_interval == 0:
@@ -2947,8 +3062,14 @@ PROFILE_HEADER = ["variant_name", "seed", "group_type", "group", "n_agents", "ga
                   "frail_share", "aided_share", "speed_factor_frail", "speed_factor_aided", "arrival_energy",
                   "through_share", "through_run_share", "through_bike_share", "fast_play", "move_carry_over"]
 
+BENCH_HEADER = ["variant_name", "seed", "profile", "n_agents", "rest_bouts_per_agent",
+                "share_empty_bench", "share_gap_seat", "share_adjacent_seat", "share_full_bench",
+                "n_benches", "n_seats", "bench_seats", "bench_empty_detour_m", "bench_empty_detour_aided_m",
+                "bench_adjacent_penalty_m"]
+
 CSV_HEADERS = {
     "profiles_results.csv": PROFILE_HEADER,
+    "bench_results.csv": BENCH_HEADER,
     "family_timeseries.csv": ["variant_name", "seed", "cycle", "family_id", "size", "share_ALLC", "share_ALLD"],
     "encounter_cells.csv": ["variant_name", "seed", "network_variant", "col", "row", "total_games",
                             "share_repeat_remembered", "share_repeat_ever", "last_window_share_remembered",
@@ -3192,6 +3313,7 @@ class BatchRun:
         self.until_key = spec["until"]
         self.ablation_rows, self.fingerprint_rows, self.perf_rows, self.timeseries_rows = [], [], [], []
         self.compat_rows, self.encounter_rows, self.family_rows, self.profile_rows = [], [], [], []
+        self.bench_rows = []
         self.done = 0
         self.current = None
 
@@ -3227,6 +3349,7 @@ class BatchRun:
                 self.encounter_rows += m.encounter_rows
                 self.family_rows += m.family_rows
                 self.profile_rows += m.profile_rows
+                self.bench_rows += m.bench_rows
                 self.done += 1
                 self.current = None
         return self.done >= len(self.jobs)
@@ -3241,7 +3364,8 @@ class BatchRun:
 BATCH_OUTPUTS = [("ablation_results.csv", "ablation_rows"), ("regression_fingerprint.csv", "fingerprint_rows"),
                  ("perf.csv", "perf_rows"), ("character_timeseries.csv", "timeseries_rows"),
                  ("compat_results.csv", "compat_rows"), ("encounter_cells.csv", "encounter_rows"),
-                 ("family_timeseries.csv", "family_rows"), ("profiles_results.csv", "profile_rows")]
+                 ("family_timeseries.csv", "family_rows"), ("profiles_results.csv", "profile_rows"),
+                 ("bench_results.csv", "bench_rows")]
 
 
 def batch_outputs(b):
@@ -4691,6 +4815,109 @@ def t_fast_regular_only_keeps_elderly_walking():
     assert any(p.mode != "walk" and (p.frail or p.aided) for p in a.players)
     assert all(p.mode == "walk" for p in b.players if p.frail or p.aided)
     assert all(p.mode == q.mode for p, q in zip(a.players, b.players) if not (p.frail or p.aided))
+
+
+def t_bench_off_matches_rest_only():
+    # Moduł 4c wyłączony: parametry ławek nie zmieniają przebiegu
+    a = _rest_model(frail_share=0.5, compat_N=120)
+    b = _rest_model(frail_share=0.5, compat_N=120, bench_seats=1, bench_empty_detour_m=500.0)
+    a.run(400)
+    b.run(400)
+    assert b.bench_hops is None and b.bench_rows == []
+    assert [(p.location, p.energy, p.score) for p in a.players] == [(p.location, p.energy, p.score) for p in b.players]
+
+
+def t_bench_target_rules():
+    m = _rest_model(bench_choice_on=True, compat_N=60, rest_zone_count=3)
+    z0, z1, z2 = m.rest_zones
+    p = m.players[0]
+    p.resting = False
+    for q in m.players:
+        q.resting = False
+    p.current_node = z0
+    assert m.bench_target(p) == z0                     # stoi przy pustej ławce
+    sitters = [q for q in m.players[1:4]]
+    for q in sitters:                                  # ławka z0 pełna (3 miejsca)
+        q.resting, q.in_park, q.current_node = True, True, z0
+    t = m.bench_target(p)
+    assert t in (z1, z2) and not m.bench_can_sit(p)
+    for q in m.players[1:]:
+        q.resting = False
+    sitters[0].resting = True                          # jedna osoba: jest miejsce z odstępem
+    assert m.bench_seat_kind(p) == 1
+    sitters[1].resting = True                          # dwie osoby: zostaje środek, tuż obok obcego
+    assert m.bench_seat_kind(p) == 2
+    d1 = m.bench_dist[z1][z0]
+    m.p.bench_adjacent_penalty_m = d1 + 1.0            # pusta z1 lepsza niż środek z0
+    assert m.bench_target(p) in (z1, z2)
+    m.p.bench_adjacent_penalty_m = 0.0
+    m.p.bench_empty_detour_m = 0.0
+    assert m.bench_target(p) == z0                     # bez kar: najbliższa z wolnym miejscem
+
+
+def t_bench_empty_preferred_within_detour():
+    m = _rest_model(bench_choice_on=True, compat_N=60, rest_zone_count=4)
+    p = m.players[0]
+    for q in m.players:
+        q.resting = False
+    z = m.rest_zones
+    # węzeł bliżej z[0] niż z[1], różnica < 30 m
+    best = None
+    for v in m.network.adj:
+        d0, d1 = m.bench_dist[z[0]].get(v), m.bench_dist[z[1]].get(v)
+        if d0 is not None and d1 is not None and 0 < d1 - d0 < 25 and v not in z:
+            if all(m.bench_dist[w].get(v, 1e18) > d1 for w in z[2:]):
+                best = v
+                break
+    if best is None:
+        return                                         # układ siatki bez takiego węzła: nic do sprawdzenia
+    p.current_node = best
+    assert m.bench_target(p) == z[0]
+    q = m.players[1]
+    q.resting, q.in_park, q.current_node = True, True, z[0]
+    assert m.bench_target(p) == z[1]                   # zajęta bliższa -> pusta dalsza (do 30 m)
+    m.p.bench_empty_detour_m = 0.0
+    assert m.bench_target(p) == z[0]
+
+
+def t_bench_capacity_respected_in_run():
+    m = _rest_model(bench_choice_on=True, frail_share=0.6, compat_N=200, rest_zone_count=10,
+                    rest_recovery=0.002, bench_export=True, end_cycle=1500)
+    over = 0
+    for _ in range(1501):
+        m.step()
+        occ = m.bench_occupancy(None)
+        over += sum(max(0, o - m.bench_cap[z]) for z, o in occ.items())
+    k = [sum(p.bench_n[i] for p in m.players) for i in range(4)]
+    assert sum(k) == m.rest_bouts > 0
+    assert k[3] == 0 or over > 0                       # ponad pojemność tylko gdy wszystkie pełne
+    assert k[0] > 0 and k[1] + k[2] > 0
+    assert m.bench_rows and all(len(r) == len(BENCH_HEADER) for r in m.bench_rows)
+    assert "bench_results.csv" in dict(batch_outputs(m))
+
+
+def t_bench_file_multiplicity():
+    import tempfile
+    lines = {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {}, "geometry": {"type": "LineString",
+         "coordinates": [[17.000, 51.100], [17.002, 51.100], [17.004, 51.100]]}},
+        {"type": "Feature", "properties": {}, "geometry": {"type": "LineString",
+         "coordinates": [[17.002, 51.100], [17.002, 51.102]]}}]}
+    pts = {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [17.0041, 51.1001]}},
+        {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [17.0040, 51.1000]}},
+        {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [17.0021, 51.1019]}}]}
+    fd, path = tempfile.mkstemp(suffix=".geojson")
+    with os.fdopen(fd, "w") as f:
+        json.dump(pts, f)
+    try:
+        net = PathNetwork.from_geojson(lines)
+        m = Model(Params(compat_core=True, compat_N=20, rest_on=True, rest_zone_file=path, bench_choice_on=True),
+                  seed=1, network=net)
+        caps = sorted(m.bench_cap[z] for z in m.rest_zones)
+        assert caps == [3, 6], caps                    # dwie ławki przy jednym węźle = 6 miejsc
+    finally:
+        os.unlink(path)
 
 
 TESTS = [(name[2:], fn) for name, fn in sorted(globals().items()) if name.startswith("t_") and callable(fn)]

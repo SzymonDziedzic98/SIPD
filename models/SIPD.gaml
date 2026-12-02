@@ -420,6 +420,20 @@ global {
 	float arrival_transit_share <- 0.0;    // udział przyjazdów komunikacją lub autem
 	float arrival_transit_dist <- 50.0;    // droga od przystanku (m)
 	bool profile_export <- false;          // profiles_results.csv (wiersz = profil lub tryb × przebieg)
+	// --- Moduł 4c: wybór ławki (L1–L3; tylko przy rest_on; domyślnie wyłączony; jak bench_target w porcie) ---
+	// zmęczony agent wybiera ławkę z wolnym miejscem: woli pustą, unika siadania tuż obok obcego
+	bool bench_choice_on <- false;
+	int bench_seats <- 3;                  // L1: miejsca na ławce (strefa z pliku: × liczba ławek przy węźle)
+	float bench_empty_detour_m <- 30.0;    // L2: ile metrów dłuższej drogi agent nadłoży do pustej ławki [założenie]
+	float bench_empty_detour_aided_m <- 10.0;  // L2: to samo dla aided [założenie]
+	float bench_adjacent_penalty_m <- 200.0;   // L3: kara (m) za ławkę, na której trzeba siąść tuż obok obcego
+	bool bench_export <- false;            // bench_results.csv (wiersz = profil × przebieg)
+	bool bench_active <- false;
+	list<list<int>> bench_hop <- [];       // pozycja strefy -> węzeł -> następny węzeł w stronę tej strefy (-1 = brak)
+	list<list<float>> bench_dist <- [];    // pozycja strefy -> węzeł -> odległość po sieci (-1 = nieosiągalny)
+	list<int> bench_cap <- [];             // pozycja strefy -> liczba miejsc
+	map<int, int> zone_mult <- [];         // węzeł strefy z pliku -> liczba ławek przy nim
+	list<float> last_dist <- [];           // odległości z ostatniego wywołania next_hop_to
 	bool rest_active <- false;             // moduł faktycznie działa (sieć, nie well_mixed)
 	list<int> rest_zones <- [];
 	list<int> rest_hop <- [];              // węzeł -> następny węzeł w stronę najbliższej strefy (-1 = brak)
@@ -618,6 +632,7 @@ global {
 				}
 			}
 		}
+		last_dist <- dist;
 		return hop;
 	}
 
@@ -657,6 +672,7 @@ global {
 		loop g over: file(fpath).contents {
 			point c <- geometry(g).location;
 			int v <- node_idx[pool closest_to c];
+			zone_mult[v] <- (zone_mult contains_key v ? zone_mult[v] : 0) + 1;
 			if !(v in res) { res <+ v; }
 		}
 		if empty(res) { error "Plik " + fpath + " nie zawiera żadnego punktu."; }
@@ -674,6 +690,7 @@ global {
 				: place_nodes(rest_zone_count, rest_zone_placement);
 			rest_hop <- next_hop_to(rest_zones, map<string, bool>([]));
 			rest_active <- true;
+			if bench_choice_on { do setup_benches(); }
 			ask player {
 				if aided_share = 0.0 {
 					frail <- flip(frail_share);                    // jak dotąd: ta sama sekwencja losowań
@@ -688,6 +705,38 @@ global {
 				energy <- draw_arrival_energy();                   // różny stan na starcie
 				speed_factor <- aided ? speed_factor_aided : (frail ? speed_factor_frail : 1.0);
 				move_speed <- player_speed * speed_factor;
+			}
+		}
+	}
+
+	// Moduł 4c: odległości i następne węzły do każdej strefy osobno (jak _setup_benches w porcie); bez losowań
+	action setup_benches {
+		if bench_seats < 1 { error "bench_seats musi być >= 1, nie " + bench_seats; }
+		bench_hop <- []; bench_dist <- []; bench_cap <- [];
+		loop z over: rest_zones {
+			add next_hop_to([z], map<string, bool>([])) to: bench_hop;
+			add copy(last_dist) to: bench_dist;
+			add bench_seats * (zone_mult contains_key z ? zone_mult[z] : 1) to: bench_cap;
+		}
+		bench_active <- true;
+	}
+
+	// bench_results.csv: wiersz = profil wieku; udziały odpoczynków wg zajętości ławki (jak _reflex_export_bench)
+	reflex export_bench when: bench_export and bench_active and cycle = end_cycle {
+		loop g over: ["regular", "frail", "aided"] {
+			list<player> ps <- g = "regular" ? player where (!each.frail and !each.aided)
+				: (g = "frail" ? player where each.frail : player where each.aided);
+			int n <- length(ps);
+			if n > 0 {
+				list<int> k <- [0, 0, 0, 0];
+				loop i from: 0 to: 3 { k[i] <- sum(ps collect each.bench_n[i]); }
+				int b <- sum(k);
+				save [variant_name, seed, g, n, b / n,
+					b > 0 ? string(k[0] / b) : "n/a", b > 0 ? string(k[1] / b) : "n/a",
+					b > 0 ? string(k[2] / b) : "n/a", b > 0 ? string(k[3] / b) : "n/a",
+					length(rest_zones), sum(bench_cap), bench_seats, bench_empty_detour_m,
+					bench_empty_detour_aided_m, bench_adjacent_penalty_m]
+					to: "../results/bench_results.csv" rewrite: false format: "csv" header: false;
 			}
 		}
 	}
@@ -989,6 +1038,7 @@ global {
 		if (aided_share > 0 or speed_factor_frail != 1.0 or arrival_energy != "uniform") and !rest_on {
 			write "Profile wieku działają tylko przy rest_on = true - pominięte.";
 		}
+		if bench_choice_on and !rest_on { write "Moduł 4c (wybór ławki) działa tylko przy rest_on = true - pominięty."; }
 	}
 
 	// profiles_results.csv: wiersz = profil wieku (przy rest_on) albo tryb ruchu (przy przechodzących)
@@ -2078,6 +2128,7 @@ species player skills: [moving] {
 	int zero_energy_cycles <- 0;             // cykle marszu z energią 0
 	int park_cycles <- 0;
 	float arrival_energy_sum <- 0.0;
+	list<int> bench_n <- [0, 0, 0, 0];       // Moduł 4c: odpoczynki na ławce pustej / z odstępem / tuż obok obcego / pełnej
 	int arrivals <- 0;
 	int trip_start <- 0;                     // przechodzący: cykl początku przejścia
 	int trip_cycles <- 0;
@@ -2404,6 +2455,13 @@ species player skills: [moving] {
 			if hop >= 0 and nodes[hop] in candidates { return nodes[hop]; }   // najkrótsza droga do celu albo wyjścia
 		}
 		if rest_active and energy < rest_threshold {
+			if bench_active {                    // Moduł 4c: droga do wybranej ławki
+				int t <- bench_target();
+				if t >= 0 {
+					int bh <- bench_hop[t][node_idx[current_node]];
+					if bh >= 0 and nodes[bh] in candidates { return nodes[bh]; }
+				}
+			}
 			int hop <- rest_hop[node_idx[current_node]];
 			if hop >= 0 and nodes[hop] in candidates { return nodes[hop]; }   // najkrótsza droga do najbliższej strefy
 		}
@@ -2462,7 +2520,12 @@ species player skills: [moving] {
 			if energy >= rest_target { resting <- false; }
 			return resting;
 		}
-		if energy < rest_threshold and (node_idx[current_node] in rest_zones) and (target_node = nil or at_target) {
+		if energy < rest_threshold and (node_idx[current_node] in rest_zones) and (target_node = nil or at_target)
+			and bench_can_sit() {
+			if bench_active {
+				int sk <- bench_seat_kind();
+				bench_n[sk] <- bench_n[sk] + 1;
+			}
 			resting <- true;
 			rest_cycles <- rest_cycles + 1;
 			rest_bouts_n <- rest_bouts_n + 1;
@@ -2551,7 +2614,58 @@ species player skills: [moving] {
 	// move_carry_over: węzeł, w którym agent kończy cykl (cel, wyjście, strefa przy niskiej energii)
 	bool stop_at_node {
 		if dest_active and goal_kind != "" and dest_at_goal() { return true; }
-		return rest_active and energy < rest_threshold and (node_idx[current_node] in rest_zones);
+		return rest_active and energy < rest_threshold and (node_idx[current_node] in rest_zones) and bench_can_sit();
+	}
+
+	// Moduł 4c: strefa -> liczba odpoczywających w parku (bez mnie)
+	map<int, int> bench_occupancy {
+		map<int, int> occ <- [];
+		loop q over: player where (each.resting and each.in_park and each != self) {
+			int v <- node_idx[q.current_node];
+			occ[v] <- (occ contains_key v ? occ[v] : 0) + 1;
+		}
+		return occ;
+	}
+
+	// L2–L3 (jak bench_target w porcie): pozycja strefy o najmniejszym koszcie = droga − nadłożenie do pustej
+	// + kara za miejsce tuż obok obcego, tylko z wolnym miejscem; remis -> wcześniejsza; -1 = wszystkie pełne
+	int bench_target {
+		int v <- node_idx[current_node];
+		map<int, int> occ <- bench_occupancy();
+		float detour <- aided ? bench_empty_detour_aided_m : bench_empty_detour_m;
+		int best <- -1;
+		float best_cost <- 0.0;
+		loop i from: 0 to: length(rest_zones) - 1 {
+			int z <- rest_zones[i];
+			float d <- bench_dist[i][v];
+			if d >= 0 {
+				int o <- occ contains_key z ? occ[z] : 0;
+				int c <- bench_cap[i];
+				if o < c {
+					float cost <- d;
+					if o = 0 { cost <- cost - detour; }
+					if o >= (c + 1) div 2 { cost <- cost + bench_adjacent_penalty_m; }   // miejsca z odstępem zajęte
+					if best < 0 or cost < best_cost { best <- i; best_cost <- cost; }
+				}
+			}
+		}
+		return best;
+	}
+
+	// czy agent siada w strefie, w której stoi: bez modułu zawsze; z modułem, gdy to wybrana ławka albo wszystkie pełne
+	bool bench_can_sit {
+		if !bench_active { return true; }
+		int t <- bench_target();
+		return t < 0 or rest_zones[t] = node_idx[current_node];
+	}
+
+	// 0 = pusta ławka, 1 = miejsce z odstępem, 2 = tuż obok obcego, 3 = ławka pełna
+	int bench_seat_kind {
+		int z <- node_idx[current_node];
+		map<int, int> occ <- bench_occupancy();
+		int o <- occ contains_key z ? occ[z] : 0;
+		int c <- bench_cap[rest_zones index_of z];
+		return o = 0 ? 0 : (o < (c + 1) div 2 ? 1 : (o < c ? 2 : 3));
 	}
 
 
