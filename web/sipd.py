@@ -213,9 +213,10 @@ DEFAULTS = {
     "thermal_file": "",                # CSV z thermal_prep.py (scenario, month, hour, t_air, utci_shade, utci_sun, ...)
     "thermal_scenario": "typowy",      # typowy | pogodny | upal
     "thermal_month": 7,
-    "clock_start_hour": 9.0,
-    "clock_end_hour": 18.0,
-    "cycle_seconds": 2.0,              # czas cyklu (2 m na cykl przy ok. 1 m/s)
+    "clock_start_hour": 6.0,           # okno dnia w parku 6–22 (decyzja S 2.12: przebieg = cały dzień)
+    "clock_end_hour": 22.0,
+    "thermal_full_day": True,          # przy thermal_on: end_cycle = jedno okno dnia (bez zawijania zegara)
+    "cycle_seconds": 1.5,              # czas cyklu (2 m na cykl = ok. 1,33 m/s; jak suplement CEUS)
     "thermal_t_air": 20.0,             # bez pliku: stała temperatura powietrza
     "thermal_sun_gain": 8.0,           # bez pliku: UTCI w słońcu = t_air + sun_gain (założenie)
     "thermal_leaf_on": True,           # bez pliku: liście na drzewach
@@ -402,6 +403,7 @@ GUI_PARAMETERS = [
         ("thermal_file", "Plik godzinowy (CSV z thermal_prep.py)"),
         ("thermal_scenario", "Scenariusz pogody"), ("thermal_month", "Miesiąc"),
         ("clock_start_hour", "Zegar: początek okna (h)"), ("clock_end_hour", "Zegar: koniec okna (h)"),
+        ("thermal_full_day", "Przebieg = cały dzień (end_cycle z okna)"),
         ("cycle_seconds", "Długość cyklu (s)"),
         ("thermal_t_air", "Temperatura bez pliku (°C)"), ("thermal_sun_gain", "UTCI słońce - cień bez pliku"),
         ("thermal_leaf_on", "Liście bez pliku"),
@@ -1987,6 +1989,8 @@ class Model:
             if not P.rest_on:
                 raise ModelError("Moduł 4b (thermal_on) wymaga rest_on = true (energia i strefy odpoczynku).")
             self.thermal = ThermalEnv(self)
+            if P.thermal_full_day:      # jeden przebieg = jedno okno dnia
+                P.end_cycle = int(math.ceil((P.clock_end_hour - P.clock_start_hour) * 3600.0 / P.cycle_seconds))
         if P.bank_on:
             self._setup_bank()
         if P.movement_mode == "destinations":
@@ -5279,10 +5283,23 @@ def t_thermal_t3_heat_factor_and_shade():
 
 
 def t_thermal_export_rows():
-    m = _rest_model(compat_N=60, frail_share=0.3, thermal_on=True, thermal_export=True, end_cycle=200)
+    m = _rest_model(compat_N=60, frail_share=0.3, thermal_on=True, thermal_export=True, end_cycle=200,
+                    thermal_full_day=False)
     m.run(201)
     assert {r[2] for r in m.thermal_rows} >= {"regular", "frail"}
     assert all(len(r) == len(THERMAL_HEADER) for r in m.thermal_rows)
+
+
+def t_thermal_full_day_sets_end_cycle():
+    # przebieg = jedno okno dnia: 6–22 h przy 1,5 s = 38 400 cykli; zegar dochodzi do 21 h, bez zawijania
+    m = _rest_model(compat_N=20, thermal_on=True)
+    assert m.p.end_cycle == 38400, m.p.end_cycle
+    m.thermal.update(0)
+    assert m.thermal.hour == 6, m.thermal.hour
+    m.thermal.update(m.p.end_cycle - 1)
+    assert m.thermal.hour == 21, m.thermal.hour
+    off = _rest_model(compat_N=20, thermal_on=True, thermal_full_day=False, end_cycle=500)
+    assert off.p.end_cycle == 500
 
 TESTS = [(name[2:], fn) for name, fn in sorted(globals().items()) if name.startswith("t_") and callable(fn)]
 

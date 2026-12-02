@@ -440,9 +440,10 @@ global {
 	string thermal_file <- "";             // CSV z thermal_prep.py (scenario, month, hour, t_air, utci_shade, utci_sun, ...)
 	string thermal_scenario <- "typowy";   // typowy | pogodny | upal
 	int thermal_month <- 7;
-	float clock_start_hour <- 9.0;
-	float clock_end_hour <- 18.0;
-	float cycle_seconds <- 2.0;            // czas cyklu (2 m na cykl przy ok. 1 m/s)
+	float clock_start_hour <- 6.0;          // okno dnia w parku 6–22 (decyzja S 2.12: przebieg = cały dzień)
+	float clock_end_hour <- 22.0;
+	bool thermal_full_day <- true;          // przy thermal_on: end_cycle = jedno okno dnia (bez zawijania zegara)
+	float cycle_seconds <- 1.5;            // czas cyklu (2 m na cykl = ok. 1,33 m/s; jak suplement CEUS)
 	float thermal_t_air <- 20.0;           // bez pliku: stała temperatura powietrza
 	float thermal_sun_gain <- 8.0;         // bez pliku: UTCI w słońcu = t_air + sun_gain (założenie)
 	bool thermal_leaf_on <- true;          // bez pliku: liście na drzewach
@@ -750,6 +751,9 @@ global {
 		if !rest_on { error "Moduł 4b (thermal_on) wymaga rest_on = true (energia i strefy odpoczynku)."; }
 		if clock_end_hour <= clock_start_hour or cycle_seconds <= 0 or shade_slope <= 0 {
 			error "Moduł 4b: clock_end_hour > clock_start_hour, cycle_seconds > 0, shade_slope > 0.";
+		}
+		if thermal_full_day {   // jeden przebieg = jedno okno dnia
+			end_cycle <- int(ceil((clock_end_hour - clock_start_hour) * 3600.0 / cycle_seconds));
 		}
 		if !rest_active { return; }
 		th_rows <- [];
@@ -3381,6 +3385,7 @@ experiment PD type: gui {
 	parameter "Miesiąc" var: thermal_month min: 1 max: 12 category: "Moduł 4b – temperatura i ławki";
 	parameter "Zegar: początek okna (h)" var: clock_start_hour category: "Moduł 4b – temperatura i ławki";
 	parameter "Zegar: koniec okna (h)" var: clock_end_hour category: "Moduł 4b – temperatura i ławki";
+	parameter "Przebieg = cały dzień (end_cycle z okna)" var: thermal_full_day category: "Moduł 4b – temperatura i ławki";
 	parameter "Długość cyklu (s)" var: cycle_seconds category: "Moduł 4b – temperatura i ławki";
 	parameter "T50: połowa chce cienia (°C)" var: shade_t50 category: "Moduł 4b – temperatura i ławki";
 	parameter "Waga dopasowania cieplnego ławki" var: bench_thermal_w category: "Moduł 4b – temperatura i ławki";
