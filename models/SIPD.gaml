@@ -985,7 +985,7 @@ global {
 					rb / n, rc / pc, lo / pc, ze / pc,
 					b > 0 ? string((bn[1] + bn[2] + bn[3]) / b) : "n/a",
 					empty(ps) ? "n/a" : string(games / length(ps)), games > 0 ? string(rep / games) : "n/a",
-					group_size_shares, group_speed_penalty, child_share, speed_factor_child, fatigue_factor_child]
+					replace(group_size_shares, ",", "/"), group_speed_penalty, child_share, speed_factor_child, fatigue_factor_child]
 					to: "../results/groups_results.csv" rewrite: false format: "csv" header: false;
 			}
 		}

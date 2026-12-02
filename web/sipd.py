@@ -2962,7 +2962,7 @@ class Model:
                                     (bn[1] + bn[2] + bn[3]) / b if b else "n/a",
                                     games / len(adults) if adults else "n/a",
                                     rep / games if games else "n/a",
-                                    P.group_size_shares, P.group_speed_penalty, P.child_share,
+                                    str(P.group_size_shares).replace(",", "/"), P.group_speed_penalty, P.child_share,
                                     P.speed_factor_child, P.fatigue_factor_child])
 
     def payoff_of(self, my_move, opp_move):
