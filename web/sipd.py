@@ -207,6 +207,36 @@ DEFAULTS = {
     # ruch: True = reszta dystansu cyklu przechodzi przez węzeł na następną krawędź
     # (False = jak dotąd: agent zatrzymuje się w węźle do końca cyklu)
     "move_carry_over": False,
+    # --- Moduł 4b: temperatura, słońce i cień (działa tylko przy rest_on; domyślnie wyłączony) ---
+    # zegar doby: cykl -> godzina w oknie [clock_start_hour, clock_end_hour), po końcu okna od początku
+    "thermal_on": False,
+    "thermal_file": "",                # CSV z thermal_prep.py (scenario, month, hour, t_air, utci_shade, utci_sun, ...)
+    "thermal_scenario": "typowy",      # typowy | pogodny | upal
+    "thermal_month": 7,
+    "clock_start_hour": 9.0,
+    "clock_end_hour": 18.0,
+    "cycle_seconds": 2.0,              # czas cyklu (2 m na cykl przy ok. 1 m/s)
+    "thermal_t_air": 20.0,             # bez pliku: stała temperatura powietrza
+    "thermal_sun_gain": 8.0,           # bez pliku: UTCI w słońcu = t_air + sun_gain (założenie)
+    "thermal_leaf_on": True,           # bez pliku: liście na drzewach
+    # T1: udział chcących cienia p = 1 / (1 + exp(-(t_air - shade_t50) / shade_slope)) (Xue i in. 2021)
+    "shade_t50": 27.0,
+    "shade_slope": 4.5,
+    "shade_t50_shift_frail": 0.0,      # przesunięcie T50 dla starszych (analiza wrażliwości)
+    "shade_t50_shift_aided": 0.0,
+    "bench_thermal_w": 1.0,            # waga dopasowania cieplnego ławki (0 = bez T1)
+    "bench_detour_m": 50.0,            # ile metrów dłuższej drogi wart jest w pełni dopasowany cieplnie odpoczynek
+    "bench_detour_m_aided": 20.0,
+    "bench_sun_default": 0.5,          # udział słońca strefy bez pól sun_summer / sun_spring
+    # T2: odpoczynek w strefie niedopasowanej (dopasowanie < 0,5) kończy się wcześniej
+    "dwell_mismatch_factor": 0.5,      # udział odzysku od rest_threshold do rest_target (1 = bez T2)
+    # T3: zmęczenie × (1 + k × max(0, UTCI - utci_heat_threshold)); UTCI na odcinku wg cienia (pole shade)
+    "utci_heat_threshold": 26.0,
+    "k_heat_regular": 0.004,
+    "k_heat_frail": 0.008,
+    "k_heat_aided": 0.015,
+    "path_shade_default": 0.0,         # udział cienia odcinka bez pola shade (latem) / shade_leafless (bez liści)
+    "thermal_export": False,           # thermal_results.csv
     # ile cykli para nie może zagrać ponownie (życie agenta game w PD.gaml = 10); 0 = bez blokady
     "pair_cooldown": 10,
     "kin_export": False,               # family_timeseries.csv
@@ -366,6 +396,26 @@ GUI_PARAMETERS = [
         ("fast_play", "Szybcy a gra (play / skip / exclude)"),
         ("run_loop", "Biegacze: pętla przez cele"),
         ("move_carry_over", "Ruch: reszta dystansu przez węzeł"),
+    ]),
+    ("Moduł 4b – temperatura i ławki", [
+        ("thermal_on", "Temperatura, słońce i cień"),
+        ("thermal_file", "Plik godzinowy (CSV z thermal_prep.py)"),
+        ("thermal_scenario", "Scenariusz pogody"), ("thermal_month", "Miesiąc"),
+        ("clock_start_hour", "Zegar: początek okna (h)"), ("clock_end_hour", "Zegar: koniec okna (h)"),
+        ("cycle_seconds", "Długość cyklu (s)"),
+        ("thermal_t_air", "Temperatura bez pliku (°C)"), ("thermal_sun_gain", "UTCI słońce - cień bez pliku"),
+        ("thermal_leaf_on", "Liście bez pliku"),
+        ("shade_t50", "T50: połowa chce cienia (°C)"), ("shade_slope", "Nachylenie krzywej cienia (°C)"),
+        ("shade_t50_shift_frail", "Przesunięcie T50 – starsi"), ("shade_t50_shift_aided", "Przesunięcie T50 – z laską"),
+        ("bench_thermal_w", "Waga dopasowania cieplnego ławki"),
+        ("bench_detour_m", "Nadłożenie drogi do dopasowanej ławki (m)"),
+        ("bench_detour_m_aided", "Nadłożenie drogi – z laską (m)"),
+        ("bench_sun_default", "Słońce strefy bez danych"),
+        ("dwell_mismatch_factor", "Odpoczynek przy niedopasowanej ławce"),
+        ("utci_heat_threshold", "Próg UTCI zmęczenia (°C)"),
+        ("k_heat_regular", "k upału – zwykli"), ("k_heat_frail", "k upału – starsi"), ("k_heat_aided", "k upału – z laską"),
+        ("path_shade_default", "Cień odcinka bez danych"),
+        ("thermal_export", "Eksport thermal_results.csv"),
     ]),
     ("Diagnostyka", [
         ("timeseries_export", "Eksport szeregów czasowych"),
@@ -637,6 +687,7 @@ class PathNetwork:
         if isinstance(data, str):
             data = json.loads(data)
         lines = []
+        line_props = []                    # Moduł 4b: właściwości obiektu dla każdej linii (pole shade)
 
         def add_geom(g):
             if not g:
@@ -662,11 +713,15 @@ class PathNetwork:
             if any((f.get("properties") or {}).get("layer") for f in feats):
                 feats = [f for f in feats if (f.get("properties") or {}).get("layer") in (None, "roads")]
             for f in feats:
+                n0 = len(lines)
                 add_geom(f.get("geometry"))
+                line_props += [f.get("properties") or {}] * (len(lines) - n0)
         elif data.get("type") == "Feature":
             add_geom(data.get("geometry"))
         else:
             add_geom(data)
+        line_props += [{}] * (len(lines) - len(line_props))
+        line_props = [pr for ln, pr in zip(lines, line_props) if len(ln) >= 2]
         lines = [[(float(p[0]), float(p[1])) for p in ln] for ln in lines if len(ln) >= 2]
         if not lines:
             raise ModelError("GeoJSON nie zawiera linii.")
@@ -691,6 +746,7 @@ class PathNetwork:
         lines = [[(x - minx, maxy - y) for x, y in ln] for ln in lines]
         net = cls(lines, max(xs) - minx, maxy - min(ys), "geojson", drop_loops=drop_loops)
         net.geo = (geographic, lat0 if geographic else 0.0, minx, maxy)
+        net.line_props = line_props
         return net
 
     def to_local(self, x, y):
@@ -1001,6 +1057,16 @@ class Player:
         self.speed_factor = 1.0       # mnożnik prędkości profilu i trybu
         self.mode = "walk"            # przechodzący: "walk" | "run" | "bike"
         self.rest_bouts_n = 0         # liczba odpoczynków agenta
+        self.rest_end = None          # Moduł 4b (T2): energia końca bieżącego odpoczynku (None = rest_target)
+        self.th_rest_n = 0            # Moduł 4b: odpoczynki, suma dopasowania, odpoczynki niedopasowane
+        self.th_rest_match_sum = 0.0
+        self.th_rest_mismatch_n = 0
+        self.th_walk_cycles = 0       # Moduł 4b (T3): cykle marszu i suma mnożnika upału
+        self.th_heat_sum = 0.0
+        self.th_t50 = 0.0             # Moduł 4b (T1): własny próg „chcę cienia” (°C)
+        self.th_seeking = False       # Moduł 4b (T1): agent już wybrał ławkę w tym epizodzie szukania
+        self.th_detour_sum = 0.0      # Moduł 4b (T1): nadłożona droga do wybranej strefy (m) i liczba wyborów
+        self.th_detour_n = 0
         self.low_energy_cycles = 0    # cykle marszu z energią < rest_threshold (szuka strefy)
         self.zero_energy_cycles = 0   # cykle marszu z energią 0
         self.park_cycles = 0          # cykle w parku
@@ -1386,6 +1452,11 @@ class Player:
         if self.model.rest_next_hop is not None and self.energy < self.model.p.rest_threshold:
             if self.model.bench_hops is not None:     # Moduł 4c: droga do wybranej ławki
                 z = self.model.bench_target(self)
+                if z is not None and self.model.thermal is not None and not self.th_seeking:
+                    self.th_seeking = True        # Moduł 4b: nadłożona droga przy pierwszym wyborze
+                    bd, v = self.model.bench_dist, self.current_node
+                    self.th_detour_sum += bd[z][v] - min(bd[q][v] for q in bd if v in bd[q])
+                    self.th_detour_n += 1
                 if z is not None:
                     hop = self.model.bench_hops[z].get(self.current_node)
                     if hop is not None and hop in candidates:
@@ -1535,15 +1606,19 @@ class Player:
         """Moduł 4: True = agent odpoczywa w tym cyklu (stoi i odzyskuje energię, ale gra z sąsiadami)."""
         P, m = self.model.p, self.model
         if self.resting:
+            end = P.rest_target if self.rest_end is None else self.rest_end
             self.energy = min(P.rest_target, self.energy + self.rest_recovery_rate())
             self.rest_cycles += 1
-            if self.energy >= P.rest_target:
+            if self.energy >= end:
                 self.resting = False
             return self.resting
         if (self.energy < P.rest_threshold and self.current_node in m.rest_zone_set
                 and (self.target_node is None or self._at_target()) and m.bench_can_sit(self)):
-            if m.bench_hops is not None:
+            if m.bench_hops is not None and m.p.bench_choice_on:
                 self.bench_n[m.bench_seat_kind(self)] += 1
+            if m.thermal is not None:
+                self.rest_end = m.thermal.rest_end(self, self.current_node)
+                self.th_seeking = False
             self.resting = True
             self.rest_cycles += 1
             self.rest_bouts_n += 1
@@ -1587,7 +1662,13 @@ class Player:
                 self.reflex_do_you_wanna_play()
             return
         if self.model.rest_next_hop is not None and self.target_node is not None and not self._at_target():
-            self.energy = max(0.0, self.energy - self.fatigue * self.move_speed)
+            if self.model.thermal is not None:       # Moduł 4b (T3): upał i cień odcinka
+                hf = self.model.thermal.heat_factor(self)
+                self.th_walk_cycles += 1
+                self.th_heat_sum += hf
+                self.energy = max(0.0, self.energy - self.fatigue * self.move_speed * hf)
+            else:
+                self.energy = max(0.0, self.energy - self.fatigue * self.move_speed)
             if self.energy < P.rest_threshold:     # niezaspokojona potrzeba odpoczynku
                 self.low_energy_cycles += 1
                 if self.energy == 0.0:
@@ -1607,6 +1688,140 @@ class Player:
 # ---------------------------------------------------------------------------
 # model (global)
 # ---------------------------------------------------------------------------
+
+class ThermalEnv:
+    """Moduł 4b: zegar doby, temperatura i UTCI z pliku godzinowego, słońce przy strefach, cień odcinków.
+
+    Godzina = clock_start_hour + (cykl × cycle_seconds / 3600) mod (clock_end_hour - clock_start_hour);
+    wiersz pliku dla pełnej godziny (bez interpolacji). Strefa: udział słońca sun_summer (liście)
+    albo sun_spring (bez liści), średnia z ławek przypisanych do węzła. Odcinek: pole shade (liście)
+    albo shade_leafless (bez liści) obiektu linii w GeoJSON sieci."""
+
+    def __init__(self, model):
+        P = model.p
+        self.model = model
+        if P.clock_end_hour <= P.clock_start_hour or P.cycle_seconds <= 0 or P.shade_slope <= 0:
+            raise ModelError("Moduł 4b: clock_end_hour > clock_start_hour, cycle_seconds > 0, shade_slope > 0.")
+        self.rows = None
+        if P.thermal_file:
+            self.rows = {}
+            with open(P.thermal_file, encoding="utf-8") as f:
+                for r in csv.DictReader(f):
+                    if r["scenario"] == P.thermal_scenario and int(r["month"]) == int(P.thermal_month):
+                        self.rows[int(r["hour"])] = (float(r["t_air"]), float(r["utci_shade"]),
+                                                     float(r["utci_sun"]), int(r["leaf_on"]) == 1)
+            if not self.rows:
+                raise ModelError("Brak wierszy scenariusza %s, miesiąc %s w %s."
+                                 % (P.thermal_scenario, P.thermal_month, P.thermal_file))
+        self._sun = self._zone_sun()              # węzeł -> (sun_summer, sun_spring)
+        self.edge_shade = self._edge_shade()      # (a, b), a < b -> (shade, shade_leafless)
+        # T1: każdy agent ma własny próg T50_i z rozkładu logistycznego (średnia shade_t50 + przesunięcie
+        # profilu, skala shade_slope), więc udział chcących cienia przy t_air = krzywa logistyczna.
+        # Osobny generator: włączenie modułu nie zmienia losowań reszty modelu.
+        rng = random.Random(model.seed * 7919 + 4)
+        for p in model.players:
+            u = min(max(rng.random(), 1e-9), 1 - 1e-9)
+            p.th_t50 = P.shade_t50 + P.shade_slope * math.log(u / (1 - u))
+            p.th_t50 += P.shade_t50_shift_aided if p.aided else (P.shade_t50_shift_frail if p.frail else 0.0)
+        self.hour = None
+        self.update(0)
+
+    def _zone_sun(self):
+        m, P = self.model, self.model.p
+        acc = {}
+        if P.rest_zone_file:
+            with open(P.rest_zone_file, encoding="utf-8") as f:
+                data = json.load(f)
+            feats = data.get("features", []) if data.get("type") == "FeatureCollection" else [data]
+            for ft in feats:
+                g = ft.get("geometry") if ft.get("type") == "Feature" else ft
+                pr = ft.get("properties") or {}
+                if not g or pr.get("layer") in ("roads", "obstacles", "boundary") or g.get("type") != "Point":
+                    continue
+                x, y = g["coordinates"][0], g["coordinates"][1]
+                v = m.network.closest_vertex(m.network.to_local(x, y), largest_only=P.network_cleanup)
+                if v is None or "sun_summer" not in pr:
+                    continue
+                a = acc.setdefault(v, [0.0, 0.0, 0])
+                a[0] += float(pr["sun_summer"])
+                a[1] += float(pr.get("sun_spring", pr["sun_summer"]))
+                a[2] += 1
+        return {v: (a[0] / a[2], a[1] / a[2]) for v, a in acc.items()}
+
+    def _edge_shade(self):
+        net = self.model.network
+        props = getattr(net, "line_props", None)
+        out = {}
+        if not props:
+            return out
+        index = {(round(x, 6), round(y, 6)): i for i, (x, y) in enumerate(net.vertices)}
+        for pl, pr in zip(net.polylines, props):
+            if "shade" not in pr:
+                continue
+            a = index.get((round(pl[0][0], 6), round(pl[0][1], 6)))
+            b = index.get((round(pl[-1][0], 6), round(pl[-1][1], 6)))
+            if a is None or b is None or a == b:
+                continue
+            sh = float(pr["shade"])
+            out[(min(a, b), max(a, b))] = (sh, float(pr.get("shade_leafless", sh)))
+        return out
+
+    def update(self, cycle):
+        P = self.model.p
+        span = P.clock_end_hour - P.clock_start_hour
+        h = P.clock_start_hour + (cycle * P.cycle_seconds / 3600.0) % span
+        hour = int(math.floor(h)) % 24
+        if hour == self.hour:
+            return
+        self.hour = hour
+        if self.rows is not None:
+            row = self.rows.get(hour)
+            if row is None:
+                raise ModelError("Plik godzinowy nie ma godziny %d." % hour)
+            self.t_air, self.utci_shade, self.utci_sun, self.leaf_on = row
+        else:
+            self.t_air, self.utci_shade = P.thermal_t_air, P.thermal_t_air
+            self.utci_sun, self.leaf_on = P.thermal_t_air + P.thermal_sun_gain, bool(P.thermal_leaf_on)
+
+    def zone_sun(self, v):
+        s = self._sun.get(v)
+        if s is None:
+            return self.model.p.bench_sun_default
+        return s[0] if self.leaf_on else s[1]
+
+    def match(self, p, v):
+        """T1: dopasowanie cieplne strefy v dla agenta p, w [0, 1]: udział słońca, gdy agent chce słońca
+        (t_air <= jego T50), udział cienia, gdy chce cienia."""
+        sun = self.zone_sun(v)
+        return 1.0 - sun if self.t_air > p.th_t50 else sun
+
+    def detour_m(self, p):
+        P = self.model.p
+        return P.bench_detour_m_aided if p.aided else P.bench_detour_m
+
+    def heat_factor(self, p):
+        """T3: mnożnik zmęczenia na bieżącym odcinku (current_node -> target_node)."""
+        P = self.model.p
+        k = P.k_heat_aided if p.aided else (P.k_heat_frail if p.frail else P.k_heat_regular)
+        if k == 0:
+            return 1.0
+        a, b = p.current_node, p.target_node
+        sh = self.edge_shade.get((min(a, b), max(a, b))) if a is not None and b is not None else None
+        shade = P.path_shade_default if sh is None else (sh[0] if self.leaf_on else sh[1])
+        utci = self.utci_sun - (self.utci_sun - self.utci_shade) * shade
+        return 1.0 + k * max(0.0, utci - P.utci_heat_threshold)
+
+    def rest_end(self, p, v):
+        """T2: energia końca odpoczynku w strefie v (niedopasowana: wcześniej)."""
+        P = self.model.p
+        m = self.match(p, v)
+        p.th_rest_n += 1
+        p.th_rest_match_sum += m
+        if m < 0.5:
+            p.th_rest_mismatch_n += 1
+            return P.rest_threshold + (P.rest_target - P.rest_threshold) * P.dwell_mismatch_factor
+        return P.rest_target
+
 
 class Model:
     def __init__(self, params=None, seed=None, geojson=None, network=None, echo_games=False, **overrides):
@@ -1663,6 +1878,8 @@ class Model:
         self.rest_next_hop = None     # Moduł 4: węzeł -> następny węzeł w stronę najbliższej strefy
         self.rest_zones = []
         self.rest_zone_set = frozenset()
+        self.thermal = None           # Moduł 4b (ThermalEnv), tylko przy thermal_on i rest_on
+        self.thermal_rows = []        # thermal_results.csv
         self.rest_games = self.rest_bouts = 0
         self.bench_hops = None        # Moduł 4c: strefa -> {węzeł: następny węzeł w stronę tej strefy}
         self.bench_dist = None        # strefa -> {węzeł: odległość po sieci}
@@ -1766,6 +1983,10 @@ class Model:
             self._setup_families()
         if P.rest_on:
             self._setup_rest_zones()
+        if P.thermal_on:
+            if not P.rest_on:
+                raise ModelError("Moduł 4b (thermal_on) wymaga rest_on = true (energia i strefy odpoczynku).")
+            self.thermal = ThermalEnv(self)
         if P.bank_on:
             self._setup_bank()
         if P.movement_mode == "destinations":
@@ -1893,7 +2114,7 @@ class Model:
         self.rest_zones = zones
         self.rest_zone_set = frozenset(zones)
         self.rest_next_hop = self._next_hop_to(zones)
-        if P.bench_choice_on:
+        if P.bench_choice_on or (P.thermal_on and P.bench_thermal_w > 0):   # 4c albo 4b (T1)
             self._setup_benches(zones)
         for p in self.players:
             u = rng.random()                                      # jedno losowanie profilu (jak dotąd)
@@ -2379,21 +2600,26 @@ class Model:
         """L2–L3: ławka o najmniejszym koszcie = droga − nadłożenie do pustej + kara za miejsce tuż obok obcego,
         tylko z wolnym miejscem; remis -> wcześniejsza na liście stref. None = wszystkie pełne."""
         P, v = self.p, p.current_node
-        occ = self.bench_occupancy(p)
+        occ = self.bench_occupancy(p) if P.bench_choice_on else {}
         detour = P.bench_empty_detour_aided_m if p.aided else P.bench_empty_detour_m
+        th = self.thermal if P.bench_thermal_w > 0 else None     # Moduł 4b (T1): dopasowanie cieplne
+        th_det = th.detour_m(p) * P.bench_thermal_w if th is not None else 0.0
         best, best_cost = None, 0.0
         for z in self.rest_zones:
             d = self.bench_dist[z].get(v)
             if d is None:
                 continue
-            o, c = occ.get(z, 0), self.bench_cap[z]
-            if o >= c:
-                continue
             cost = d
-            if o == 0:
-                cost -= detour
-            if o >= (c + 1) // 2:        # miejsca z odstępem (końce, co drugie) zajęte
-                cost += P.bench_adjacent_penalty_m
+            if P.bench_choice_on:
+                o, c = occ.get(z, 0), self.bench_cap[z]
+                if o >= c:
+                    continue
+                if o == 0:
+                    cost -= detour
+                if o >= (c + 1) // 2:        # miejsca z odstępem (końce, co drugie) zajęte
+                    cost += P.bench_adjacent_penalty_m
+            if th is not None:
+                cost -= th_det * th.match(p, z)
             if best is None or cost < best_cost:
                 best, best_cost = z, cost
         return best
@@ -2882,6 +3108,32 @@ class Model:
                                       sum(p.lost_games for p in ps) / n,
                                       sum(p.move_speed for p in ps) / n] + par)
 
+    def _reflex_export_thermal(self):
+        """thermal_results.csv: wiersz = profil wieku × przebieg (Moduł 4b)."""
+        P, th = self.p, self.thermal
+        par = [P.thermal_scenario, P.thermal_month, P.clock_start_hour, P.clock_end_hour, P.shade_t50,
+               P.shade_slope, P.bench_thermal_w, P.bench_detour_m, P.dwell_mismatch_factor, P.utci_heat_threshold,
+               P.k_heat_regular, P.k_heat_frail, P.k_heat_aided, P.path_shade_default,
+               len(th._sun), len(th.edge_shade)]
+        for g in ("regular", "frail", "aided"):
+            ps = [p for p in self.players if p.profile() == g]
+            n = len(ps)
+            if n == 0:
+                continue
+            pc = max(1, sum(p.park_cycles for p in ps))
+            rn = sum(p.th_rest_n for p in ps)
+            wc = sum(p.th_walk_cycles for p in ps)
+            det = sum(p.th_detour_sum for p in ps)
+            dn = sum(p.th_detour_n for p in ps)
+            self.thermal_rows.append([P.variant_name, self.seed, g, n,
+                                      sum(p.rest_bouts_n for p in ps) / n,
+                                      sum(p.rest_cycles for p in ps) / pc,
+                                      sum(p.low_energy_cycles for p in ps) / pc,
+                                      sum(p.th_rest_match_sum for p in ps) / rn if rn else "n/a",
+                                      sum(p.th_rest_mismatch_n for p in ps) / rn if rn else "n/a",
+                                      sum(p.th_heat_sum for p in ps) / wc if wc else "n/a",
+                                      det / dn if dn else "n/a"] + par)
+
     def _reflex_export_metrics(self):
         self.ablation_rows.append([self.p.variant_name, self.mean_score_all(), self.mean_for("QLEARN"),
                                    self.mean_for("AQLEARN"), self.mean_for_classic(),
@@ -2910,6 +3162,8 @@ class Model:
     def step(self):
         P = self.p
         # świat
+        if self.thermal is not None:
+            self.thermal.update(self.cycle)
         self.forgets_last_cycle = self.nb_forgets_total - self.nb_forgets_prev
         self.nb_forgets_prev = self.nb_forgets_total
         if P.evolution_on and self.cycle > 0 and self.cycle % P.evolution_interval == 0:
@@ -2942,6 +3196,8 @@ class Model:
             self._reflex_export_profiles()
         if P.bench_export and self.bench_hops is not None and self.cycle == P.end_cycle:
             self._reflex_export_bench()
+        if P.thermal_export and self.thermal is not None and self.cycle == P.end_cycle:
+            self._reflex_export_thermal()
         if P.regression_export and self.cycle == P.regression_cycle:
             self._reflex_fingerprint()
         if P.perf_log and self.cycle % P.perf_interval == 0:
@@ -3066,8 +3322,15 @@ BENCH_HEADER = ["variant_name", "seed", "profile", "n_agents", "rest_bouts_per_a
                 "share_empty_bench", "share_gap_seat", "share_adjacent_seat", "share_full_bench",
                 "n_benches", "n_seats", "bench_seats", "bench_empty_detour_m", "bench_empty_detour_aided_m",
                 "bench_adjacent_penalty_m"]
+THERMAL_HEADER = ["variant_name", "seed", "group", "n_agents", "rest_bouts_per_agent", "rest_cycle_share",
+                  "low_energy_share", "mean_rest_match", "rest_mismatch_share", "mean_heat_factor", "mean_detour_m",
+                  "thermal_scenario", "thermal_month", "clock_start_hour", "clock_end_hour", "shade_t50",
+                  "shade_slope", "bench_thermal_w", "bench_detour_m", "dwell_mismatch_factor",
+                  "utci_heat_threshold", "k_heat_regular", "k_heat_frail", "k_heat_aided", "path_shade_default",
+                  "zones_with_sun_data", "edges_with_shade_data"]
 
 CSV_HEADERS = {
+    "thermal_results.csv": THERMAL_HEADER,
     "profiles_results.csv": PROFILE_HEADER,
     "bench_results.csv": BENCH_HEADER,
     "family_timeseries.csv": ["variant_name", "seed", "cycle", "family_id", "size", "share_ALLC", "share_ALLD"],
@@ -3314,6 +3577,7 @@ class BatchRun:
         self.ablation_rows, self.fingerprint_rows, self.perf_rows, self.timeseries_rows = [], [], [], []
         self.compat_rows, self.encounter_rows, self.family_rows, self.profile_rows = [], [], [], []
         self.bench_rows = []
+        self.thermal_rows = []
         self.done = 0
         self.current = None
 
@@ -3350,6 +3614,7 @@ class BatchRun:
                 self.family_rows += m.family_rows
                 self.profile_rows += m.profile_rows
                 self.bench_rows += m.bench_rows
+                self.thermal_rows += m.thermal_rows
                 self.done += 1
                 self.current = None
         return self.done >= len(self.jobs)
@@ -3366,6 +3631,7 @@ BATCH_OUTPUTS = [("ablation_results.csv", "ablation_rows"), ("regression_fingerp
                  ("compat_results.csv", "compat_rows"), ("encounter_cells.csv", "encounter_rows"),
                  ("family_timeseries.csv", "family_rows"), ("profiles_results.csv", "profile_rows"),
                  ("bench_results.csv", "bench_rows")]
+                 ("thermal_results.csv", "thermal_rows")]
 
 
 def batch_outputs(b):
