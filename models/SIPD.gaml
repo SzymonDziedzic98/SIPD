@@ -1426,7 +1426,7 @@ global {
 	// W-t a: liczebność puli dziennej przed utworzeniem agentów (jak apply_visit_pool w porcie)
 	action apply_visit_pool {
 		if visit_pool != "isochrone" { error "visit_pool: \"\" / isochrone, nie " + visit_pool; }
-		if !(bank_on and visit_profile_on and visit_mode = "agent") { error "W-t (visit_pool = isochrone) wymaga bank_on, visit_profile_on i visit_mode = agent."; }
+		if !(bank_on and visit_profile_on and visit_mode = "agent" and rest_on) { error "W-t (visit_pool = isochrone) wymaga bank_on, visit_profile_on, visit_mode = agent i rest_on (bez rest_on nie ma profilu starszych)."; }
 		if !(visit_pool_pop contains_key visit_park) { error "W-t: visit_park = staszica / poludniowy / grabiszynski / szczytnicki / zachodni, nie " + visit_park; }
 		if !((visit_catchment_share = -1.0 or (visit_catchment_share >= 0 and visit_catchment_share <= 1)) and visit_pool_headroom >= 1.0
 			and visit_pool_population >= 0 and visit_pool_population_older >= 0) {

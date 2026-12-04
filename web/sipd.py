@@ -3776,8 +3776,9 @@ class Model:
         P = self.p
         if P.visit_pool != "isochrone":
             raise ModelError("visit_pool: \"\" / isochrone, nie %s" % P.visit_pool)
-        if not (P.bank_on and P.visit_profile_on and P.visit_mode == "agent"):
-            raise ModelError("W-t (visit_pool = isochrone) wymaga bank_on, visit_profile_on i visit_mode = agent.")
+        if not (P.bank_on and P.visit_profile_on and P.visit_mode == "agent" and P.rest_on):
+            raise ModelError("W-t (visit_pool = isochrone) wymaga bank_on, visit_profile_on, visit_mode = agent i rest_on "
+                             "(bez rest_on nie ma profilu starszych, a pula ma osobną część 65+).")
         if P.visit_park not in VISIT_POOL_POP:
             raise ModelError("W-t: visit_park = %s, nie %s" % (" / ".join(VISIT_POOL_POP), P.visit_park))
         c = P.visit_catchment_share
@@ -6680,7 +6681,7 @@ def t_visit_agent_youth_and_groups():
 def t_visit_pool_isochrone_size_and_older_share():
     # W-t a: pula = mieszkańcy × Huff × GUS × S(m)/średnia S × zapas; udział starszych w puli; skład strategii zachowany
     m = _visit_model(visit_pool="isochrone", visit_park="zachodni", frail_share=0.15, aided_share=0.05, end_cycle=10,
-                     thermal_full_day=False)
+                     thermal_full_day=False, rest_on=True)
     mf = m.p.visit_month_factors
     k = mf[6] / (sum(mf) / 12.0) * 1.25
     nr = int(math.floor(24459 * 0.657 * 0.135 * k + 0.5))
@@ -6688,15 +6689,16 @@ def t_visit_pool_isochrone_size_and_older_share():
     assert m.visit_pool_n == (nr, no) and m.p.compat_N == nr + no == len(m.players), (m.visit_pool_n, len(m.players))
     assert abs(m.p.frail_share + m.p.aided_share - no / (nr + no)) < 1e-12 and abs(m.p.aided_share / m.p.frail_share - 1 / 3.0) < 1e-9
     c = _visit_model(visit_pool="isochrone", visit_park="zachodni", visit_catchment_share=0.5, end_cycle=10,
-                     thermal_full_day=False)
+                     thermal_full_day=False, rest_on=True)
     assert c.visit_pool_n == (int(math.floor(24459 * 0.5 * 0.135 * k + 0.5)), int(math.floor(6813 * 0.5 * 0.254 * k + 0.5)))
     n = _visit_model(visit_pool="isochrone", visit_park="staszica", compat_core=False, nb_TFT=30, nb_ALLD=10,
-                     end_cycle=10, thermal_full_day=False)
+                     end_cycle=10, thermal_full_day=False, rest_on=True)
     tot = sum(n.visit_pool_n)
     assert n.p.nb_TFT + n.p.nb_ALLD == tot and abs(n.p.nb_TFT - 0.75 * tot) <= 1
-    for bad in (dict(visit_park=""), dict(visit_mode="pool"), dict(visit_catchment_share=1.5), dict(visit_pool="x")):
+    for bad in (dict(visit_park=""), dict(visit_mode="pool"), dict(visit_catchment_share=1.5), dict(visit_pool="x"),
+                dict(rest_on=False)):
         try:
-            _visit_model(**dict(dict(visit_pool="isochrone", visit_park="zachodni"), **bad))
+            _visit_model(**dict(dict(visit_pool="isochrone", visit_park="zachodni", rest_on=True), **bad))
         except ModelError:
             continue
         raise AssertionError("W-t: niepoprawne parametry przyjęte: %s" % bad)
@@ -6705,7 +6707,7 @@ def t_visit_pool_isochrone_size_and_older_share():
 def t_visit_pool_one_visit_per_day():
     # W-t a: każda jednostka wchodzi najwyżej raz; bez pogody idzie 1/zapas jednostek; pory wejścia wg profilu godzin
     m = _visit_model(visit_pool="isochrone", visit_park="grabiszynski", visit_catchment_share=0.1, cycle_seconds=15.0,
-                     bank_mean_stay=100, visit_cap_on=False)
+                     bank_mean_stay=100, visit_cap_on=False, rest_on=True)
     m.run(m.p.end_cycle)
     ent = sum(st["entries"] for st in m.visit_stat.values())
     units = len(m.visit_units)
