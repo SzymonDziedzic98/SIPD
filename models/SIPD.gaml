@@ -526,6 +526,55 @@ global {
 	float visit_heat_t <- 25.0;
 	float visit_heat_slope <- 0.03;
 	float visit_heat_slope_older <- 0.06;
+	// --- Moduł 5c: każdy agent sam decyduje o wejściu (visit_mode = "agent"; wymaga bank_on i visit_profile_on) ---
+	// wejście z domu: p = 1 − exp(−λ_i(t)), λ_i = λ₀_g · a_i · H_g(h) · S(m) · W_g(Ta) · G_g(dzień, h) · D_g(t) · X_płeć;
+	// wyjście: p = 1 − exp(−μ(t)), μ = 1 / pobyt_g, przy upale × 1 / W_stay (jak w porcie)
+	string visit_mode <- "pool";            // "pool" = Moduł 5b | "agent" = Moduł 5c
+	string visit_calib <- "share";          // "share": średni udział = bank_present_share; "rate": wejścia na dzień
+	float visit_rate_per_day <- 0.135;      // GUS BCL 2023: spaceruje ok. 13,5% osób 20–59
+	float visit_rate_per_day_older <- 0.254;   // GUS BCL 2023: 25,4% osób 65+
+	float visit_older_share <- -1.0;        // share: udział starszych wśród obecnych; −1 = jak w puli (W-r)
+	float visit_stay_factor_older <- 1.0;
+	float visit_propensity_sigma <- 0.5;    // a_i lognormalny, średnia 1 (W-d) [założenie]
+	string visit_day_type <- "workday";     // workday | free (W-f)
+	list<float> visit_avail_workday <- [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4,
+		1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];   // [założenie: ok. 60% dorosłych pracuje 8–16]
+	list<float> visit_avail_workday_older <- [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+		1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+	list<float> visit_avail_workday_child <- [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05,
+		1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];   // szkoła 8–14
+	float visit_child_alone_share <- 0.0;   // W-g: dzieci przychodzące same (wśród samotnych dorosłych) [założenie]
+	list<float> visit_hour_factors_youth <- [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2, 0.3, 0.3, 0.4, 0.4, 0.5, 0.7, 1.0, 1.0,
+		1.0, 1.0, 0.8, 0.5, 0.2, 0.0, 0.0, 0.0];
+	bool visit_heat_stay_on <- true;        // W-i (S): upał skraca cały pobyt
+	float visit_sex_factor_female <- 1.0;   // W-h: tylko wrażliwość
+	bool dark_visit_on <- false;            // W-m..W-p: ciemność (Uttley i Fotios 2017: d = 0,62)
+	float dark_d <- 0.62;
+	float dark_d_female <- -1.0;            // W-o (wrażliwość): ONS wersja A 0,54
+	float dark_d_male <- -1.0;              // ONS wersja A 0,70
+	list<float> sun_dawn_by_month <- [7.188, 6.54, 5.589, 5.397, 4.366, 3.823, 4.148, 4.999, 5.865, 6.666, 6.517, 7.151];
+	list<float> sun_rise_by_month <- [7.825, 7.112, 6.138, 5.98, 5.044, 4.6, 4.884, 5.621, 6.421, 7.222, 7.125, 7.812];
+	list<float> sun_set_by_month <- [16.192, 17.092, 17.912, 19.757, 20.554, 21.13, 21.038, 20.271, 19.153, 18.028, 16.1, 15.753];
+	list<float> sun_dusk_by_month <- [16.829, 17.665, 18.461, 20.34, 21.232, 21.907, 21.774, 20.892, 19.71, 18.583, 16.707, 16.414];
+	bool visit_cap_on <- true;              // W-s: dzienne limity
+	list<float> visit_cap_walk_min <- [145.0, 120.0, 100.0];   // marsz: zwykli, frail, aided (P99 NHANES)
+	float visit_cap_stay_min <- 180.0;      // pobyt na dzień (GUS BCL 2023)
+	bool visit_export <- false;             // visit_results.csv
+	bool visit_active <- false;
+	list<player> visit_units <- [];
+	map<string, float> visit_lam0 <- [];
+	map<string, float> visit_target <- [];
+	map<string, list<int>> visit_cnt <- [];   // profil -> [osoby, jednostki, suma obecnych, próbki, wejścia, limit marszu, limit pobytu, cykle wizyt, wizyty na starcie]
+	map<string, list<int>> visit_hour_present <- [];
+	map<string, list<int>> visit_hour_samples <- [];
+	list<player> visit_capped <- [];
+	int visit_day <- 0;
+	map<string, float> visit_fc <- [];      // pamięć podręczna H·S·W·G·D
+	map<string, float> visit_mc <- [];      // pamięć podręczna μ
+	list<float> gh_x <- [-3.1909932017815276, -2.266580584531843, -1.468553289216668, -0.7235510187528376, 0.0,
+		0.7235510187528376, 1.468553289216668, 2.266580584531843, 3.1909932017815276];
+	list<float> gh_w <- [3.960697726326438e-05, 0.004943624275536947, 0.08847452739437657, 0.4326515590025558,
+		0.7202352156060509, 0.4326515590025558, 0.08847452739437657, 0.004943624275536947, 3.960697726326438e-05];
 	bool bank_active <- false;
 	list<point> bank_nodes <- [];
 	float bank_present_sum <- 0.0;
@@ -1166,6 +1215,10 @@ global {
 		if !(bank_present_share > 0 and bank_present_share <= 1) { error "bank_present_share musi być w (0, 1]: " + bank_present_share; }
 		if bank_mean_stay < 1 { error "bank_mean_stay musi być >= 1: " + bank_mean_stay; }
 		if kin_on { error "Moduł 5 (bank) nie jest jeszcze łączony z Modułem 3 (kin_on)."; }
+		if !(visit_mode in ["pool", "agent"]) { error "visit_mode: pool / agent, nie " + visit_mode; }
+		if visit_mode = "agent" and !visit_profile_on {
+			error "Moduł 5c (visit_mode = agent) wymaga visit_profile_on = true (tabele godzin i miesięcy).";
+		}
 		bank_active <- true;
 		if real_env and !well_mixed {
 			bank_nodes <- (network_cleanup ? placement_vertices : nodes) where (!empty(nadj[node_idx[each]]));
@@ -1224,6 +1277,12 @@ global {
 	}
 
 	action visitor_bank_step {
+		if visit_active {
+			do visit_agents_step();
+			bank_present_sum <- bank_present_sum + (player count each.in_park);
+			bank_samples <- bank_samples + 1;
+			return;
+		}
 		float q_leave <- 1.0 / bank_mean_stay;
 		float sh_reg <- bank_share(cycle, false);
 		float q_reg <- bank_q_return(sh_reg, q_leave);
@@ -1248,6 +1307,274 @@ global {
 		}
 		bank_present_sum <- bank_present_sum + (player count each.in_park);
 		bank_samples <- bank_samples + 1;
+	}
+
+	// --- Moduł 5c: decyzja o wyjściu do parku podejmowana przez agenta (jak w porcie) ---
+	string visit_profile (player p) {
+		return p.youth ? "youth" : ((p.frail or p.aided) ? "older" : "regular");
+	}
+
+	// godzina lokalna (liczba rzeczywista) w oknie clock_start_hour..clock_end_hour
+	float visit_time (int cyc) {
+		float span <- clock_end_hour - clock_start_hour;
+		float x <- cyc * cycle_seconds / 3600.0;
+		return clock_start_hour + (x - span * floor(x / span));
+	}
+
+	int visit_day_of (int cyc) {
+		float span <- clock_end_hour - clock_start_hour;
+		return int(floor(cyc * cycle_seconds / 3600.0 / span));
+	}
+
+	float visit_dark (float t, float d) {
+		int m <- (thermal_month - 1) mod 12;
+		float dw <- sun_dawn_by_month[m]; float sr <- sun_rise_by_month[m];
+		float ss <- sun_set_by_month[m]; float dk <- sun_dusk_by_month[m];
+		if t >= sr and t <= ss { return 1.0; }
+		if t > ss and t < dk { return 1.0 - (1.0 - d) * (t - ss) / (dk - ss); }
+		if t > dw and t < sr { return d + (1.0 - d) * (t - dw) / (sr - dw); }
+		return d;
+	}
+
+	float visit_factor (string prof, float t, bool avail_child, float d) {
+		int h <- int(t) mod 24;
+		list<float> hours <- prof = "regular" ? visit_hour_factors : (prof = "older" ? visit_hour_factors_older : visit_hour_factors_youth);
+		float f <- visit_month_factors[(thermal_month - 1) mod 12] * hours[h];
+		if visit_weather_on and thermal_active and (th_rows contains_key h) and (th_t_typ contains_key h) {
+			f <- f * visit_weather(th_rows[h][0], prof = "older") / visit_weather(th_t_typ[h], prof = "older");
+		}
+		if visit_day_type = "workday" {
+			float g <- prof = "regular" ? visit_avail_workday[h] : (prof = "older" ? visit_avail_workday_older[h] : visit_avail_workday_child[h]);
+			if avail_child { g <- min(g, visit_avail_workday_child[h]); }   // W-g: grupa z dzieckiem
+			f <- f * g;
+		}
+		if dark_visit_on { f <- f * visit_dark(t, d < 0 ? dark_d : d); }
+		return f;
+	}
+
+	float visit_mu (string prof, float t) {
+		float mu <- 1.0 / (bank_mean_stay * (prof = "older" ? visit_stay_factor_older : 1.0));
+		int h <- int(t) mod 24;
+		if visit_heat_stay_on and visit_weather_on and thermal_active and (th_rows contains_key h) and (th_t_typ contains_key h) {
+			float k <- prof = "older" ? visit_heat_slope_older : visit_heat_slope;
+			float w0 <- max(0.3, 1.0 - k * max(0.0, th_rows[h][0] - visit_heat_t));
+			float w1 <- max(0.3, 1.0 - k * max(0.0, th_t_typ[h] - visit_heat_t));
+			mu <- mu * w1 / w0;
+		}
+		return mu;
+	}
+
+	float visit_fcache (string prof, int cyc) {
+		string key <- prof + "_" + cyc;
+		if !(visit_fc contains_key key) { visit_fc[key] <- visit_factor(prof, visit_time(cyc), false, -1.0); }
+		return visit_fc[key];
+	}
+
+	float visit_mucache (string prof, int cyc) {
+		string key <- prof + "_" + cyc;
+		if !(visit_mc contains_key key) { visit_mc[key] <- visit_mu(prof, visit_time(cyc)); }
+		return visit_mc[key];
+	}
+
+	// oczekiwany średni udział w parku i liczba wejść na jednostkę w oknie dnia (jak _visit_expect w porcie)
+	list<float> visit_expect (string prof, float lam0) {
+		int step <- 40;
+		float sig <- visit_propensity_sigma;
+		int n <- int(ceil((clock_end_hour - clock_start_hour) * 3600.0 / cycle_seconds / step));
+		float pres <- 0.0; float ent <- 0.0;
+		int nn <- sig <= 0 ? 1 : 9;
+		loop j from: 0 to: nn - 1 {
+			float a <- sig <= 0 ? 1.0 : exp(sig * sqrt(2.0) * gh_x[j] - sig * sig / 2.0);
+			float w <- sig <= 0 ? 1.0 : gh_w[j] / sqrt(#pi);
+			float pr <- -1.0;
+			float sp <- 0.0; float se <- 0.0;
+			loop k from: 0 to: n - 1 {
+				float lam <- lam0 * a * visit_fcache(prof, k * step);
+				float mu <- visit_mucache(prof, k * step);
+				float pinf <- lam / (lam + mu);
+				if pr < 0 { pr <- pinf; }
+				float p1 <- pinf + (pr - pinf) * exp(-(lam + mu) * step);
+				se <- se + lam * step * (1.0 - (pr + p1) / 2.0);
+				sp <- sp + (pr + p1) / 2.0;
+				pr <- p1;
+			}
+			pres <- pres + w * sp / n;
+			ent <- ent + w * se;
+		}
+		return [pres, ent];
+	}
+
+	action setup_visit_agents {
+		if !(visit_calib in ["share", "rate"]) { error "visit_calib: share / rate, nie " + visit_calib; }
+		if !(visit_day_type in ["workday", "free"]) { error "visit_day_type: workday / free, nie " + visit_day_type; }
+		if length(visit_avail_workday) != 24 or length(visit_avail_workday_older) != 24 or length(visit_avail_workday_child) != 24
+			or length(visit_hour_factors_youth) != 24 { error "Moduł 5c: tabele godzin mają 24 wartości."; }
+		if length(sun_dawn_by_month) != 12 or length(sun_rise_by_month) != 12 or length(sun_set_by_month) != 12
+			or length(sun_dusk_by_month) != 12 { error "Moduł 5c: tabele słońca mają 12 wartości."; }
+		if length(visit_cap_walk_min) != 3 { error "Moduł 5c: visit_cap_walk_min ma 3 wartości (zwykli, frail, aided)."; }
+		if !(visit_propensity_sigma >= 0 and visit_child_alone_share >= 0 and visit_child_alone_share <= 1
+			and visit_stay_factor_older > 0 and dark_d >= 0 and dark_d <= 1 and visit_sex_factor_female > 0) {
+			error "Moduł 5c: σ >= 0, visit_child_alone_share i dark_d w [0, 1], visit_stay_factor_older > 0, visit_sex_factor_female > 0.";
+		}
+		if !(visit_older_share < 0 or (visit_older_share >= 0 and visit_older_share < 1)) { error "visit_older_share: −1 albo [0, 1): " + visit_older_share; }
+		if visit_rate_per_day <= 0 or visit_rate_per_day_older <= 0 { error "visit_rate_per_day(_older) > 0"; }
+		visit_active <- true;
+		visit_units <- list(player) where (each.group_lead = nil and !each.through);
+		if visit_child_alone_share > 0 {           // W-g (S): dzieci mogą przychodzić same
+			loop p over: visit_units {
+				if !(p.frail or p.aided) and empty(p.grp_adults) and empty(p.ch_energy) and flip(visit_child_alone_share) {
+					ask p { youth <- true; }
+				}
+			}
+		}
+		float sig <- visit_propensity_sigma;
+		loop p over: visit_units {                 // W-d: a_i lognormalny, średnia 1
+			ask p { visit_a <- sig > 0 ? exp(sig * gauss(0.0, 1.0) - sig * sig / 2.0) : 1.0; }
+		}
+		map<string, int> size <- ["regular"::0, "older"::0, "youth"::0];
+		loop p over: visit_units { string g <- visit_profile(p); size[g] <- size[g] + 1 + length(p.grp_adults); }
+		int total <- size["regular"] + size["older"] + size["youth"];
+		float s <- bank_present_share;
+		loop g over: ["regular", "older", "youth"] {
+			if size[g] > 0 {
+				float tgt;
+				if visit_calib = "rate" {
+					tgt <- g = "older" ? visit_rate_per_day_older : visit_rate_per_day;
+				} else if visit_older_share < 0 or size["older"] = 0 or size["older"] = total {
+					tgt <- s;
+				} else if g = "older" {
+					tgt <- visit_older_share * s * total / size["older"];
+				} else {
+					tgt <- (1.0 - visit_older_share) * s * total / (total - size["older"]);
+				}
+				visit_target[g] <- tgt;
+				int idx <- visit_calib = "rate" ? 1 : 0;
+				float lo <- 1e-12; float hi <- 1.0;
+				if visit_expect(g, hi)[idx] < tgt {
+					error "Moduł 5c: cel " + tgt + " dla profilu " + g + " nieosiągalny (za mało godzin z wejściami).";
+				}
+				loop times: 60 {
+					float mid <- sqrt(lo * hi);
+					if visit_expect(g, mid)[idx] < tgt { lo <- mid; } else { hi <- mid; }
+				}
+				visit_lam0[g] <- sqrt(lo * hi);
+				visit_cnt[g] <- [size[g], 0, 0, 0, 0, 0, 0, 0, 0];
+				visit_hour_present[g] <- list_with(24, 0);
+				visit_hour_samples[g] <- list_with(24, 0);
+			}
+		}
+		loop p over: visit_units {                 // obecność na starcie: λ/(λ + μ)
+			string g <- visit_profile(p);
+			visit_cnt[g][1] <- visit_cnt[g][1] + 1;
+			float lam <- visit_lambda(p, g, 0);
+			float mu <- visit_mucache(g, 0);
+			if flip(lam / (lam + mu)) {
+				ask p {
+					if !in_park {
+						in_park <- true;
+						loop q over: grp_adults { ask q { in_park <- true; } }
+					}
+					visit_no <- max(1, visit_no);
+					loop q over: grp_adults { ask q { visit_no <- myself.visit_no; } }
+				}
+				visit_cnt[g][8] <- visit_cnt[g][8] + 1;
+			} else if p.in_park {
+				ask p { do bank_leave(); }
+			}
+		}
+	}
+
+	float visit_lambda (player p, string g, int cyc) {
+		float f;
+		if !empty(p.ch_energy) or (sex_on and dark_visit_on and (dark_d_female >= 0 or dark_d_male >= 0)) {
+			float d <- -1.0;
+			if sex_on and p.sex != "" { d <- p.sex = "F" ? dark_d_female : dark_d_male; }
+			f <- visit_factor(g, visit_time(cyc), !empty(p.ch_energy), d);
+		} else {
+			f <- visit_fcache(g, cyc);
+		}
+		float lam <- visit_lam0[g] * p.visit_a * f;
+		if sex_on and p.sex = "F" { lam <- lam * visit_sex_factor_female; }
+		return lam;
+	}
+
+	action visit_agents_step {
+		int dd <- visit_day_of(cycle);
+		if dd != visit_day {                       // nowy dzień (przebiegi wielodniowe, W-e)
+			visit_day <- dd;
+			ask visit_units { day_park <- 0; day_walk <- 0; done_today <- false; }
+		}
+		float t <- visit_time(cycle);
+		int h <- int(t) mod 24;
+		float cs <- cycle_seconds / 60.0;
+		float cap_stay <- visit_cap_stay_min / cs;
+		loop p over: visit_units {
+			string g <- visit_profile(p);
+			if p.in_park {
+				if !(dest_active and p.wants_exit) {
+					ask p {
+						day_park <- day_park + 1;
+						if !resting { day_walk <- day_walk + 1; }
+					}
+					visit_cnt[g][7] <- visit_cnt[g][7] + 1;
+					bool leave <- false;
+					if visit_cap_on {
+						float cw <- visit_cap_walk_min[p.aided ? 2 : (p.frail ? 1 : 0)] / cs;
+						if p.day_walk > cw {
+							visit_cnt[g][5] <- visit_cnt[g][5] + 1; leave <- true;
+						} else if p.day_park > cap_stay {
+							visit_cnt[g][6] <- visit_cnt[g][6] + 1; leave <- true;
+						}
+						if leave {
+							ask p { done_today <- true; }
+							if !(p in visit_capped) { visit_capped << p; }
+						}
+					}
+					if !leave { leave <- flip(1.0 - exp(-visit_mucache(g, cycle))); }
+					if leave {
+						if dest_active {
+							ask p { wants_exit <- true; dwell_left <- 0; exit_start <- cycle; goal <- -1; goal_kind <- "exit"; }
+						} else {
+							ask p { do bank_leave(); }
+						}
+					}
+				}
+			} else if !p.done_today {
+				if flip(1.0 - exp(-visit_lambda(p, g, cycle))) {
+					ask p { do bank_enter(); }
+					visit_cnt[g][4] <- visit_cnt[g][4] + 1;
+				}
+			}
+		}
+		map<string, int> cnt <- ["regular"::0, "older"::0, "youth"::0];
+		loop p over: visit_units where each.in_park { string g <- visit_profile(p); cnt[g] <- cnt[g] + 1 + length(p.grp_adults); }
+		loop g over: visit_cnt.keys {
+			visit_cnt[g][2] <- visit_cnt[g][2] + cnt[g];
+			visit_cnt[g][3] <- visit_cnt[g][3] + 1;
+			visit_hour_present[g][h] <- visit_hour_present[g][h] + cnt[g];
+			visit_hour_samples[g][h] <- visit_hour_samples[g][h] + 1;
+		}
+	}
+
+	// visit_results.csv: wiersz = profil × przebieg (jak _reflex_export_visit w porcie)
+	reflex export_visit when: visit_export and visit_active and cycle = end_cycle {
+		loop g over: ["regular", "older", "youth"] {
+			if visit_cnt contains_key g {
+				list<int> c <- visit_cnt[g];
+				int n <- max(1, c[0]); int smp <- max(1, c[3]);
+				string hp <- "";
+				loop hh from: 0 to: 23 {
+					string v <- visit_hour_samples[g][hh] > 0 ? string(visit_hour_present[g][hh] / (n * visit_hour_samples[g][hh])) : "n/a";
+					hp <- hh = 0 ? v : hp + "/" + v;
+				}
+				int ncap <- length(visit_capped where (visit_profile(each) = g));
+				save [variant_name, seed, g, c[0], c[1], visit_calib, visit_target[g], visit_lam0[g] * 3600.0 / cycle_seconds,
+					c[2] / (n * smp), c[4] / max(1, c[1]), c[7] * cycle_seconds / 60.0 / max(1, c[4] + c[8]), c[5], c[6],
+					ncap / max(1, c[1]), hp, visit_propensity_sigma, visit_day_type, visit_older_share, visit_child_alone_share,
+					visit_heat_stay_on, dark_visit_on, dark_d, visit_cap_on, thermal_month, thermal_scenario]
+					to: "../results/visit_results.csv" rewrite: false format: "csv" header: false;
+			}
+		}
 	}
 
 	list<string> bank_metrics {
@@ -2285,6 +2612,7 @@ Aktualnie : T=" + payoff_T + " R=" + payoff_R + " P=" + payoff_P + " S=" + payof
 		if !(partner_distance in ["euclid", "network"]) { error "partner_distance: euclid / network, nie " + partner_distance; }
 		if group_on { do setup_groups(); }
 		if sex_on and !sex_active { do setup_sex(); }
+		if bank_on and visit_mode = "agent" { do setup_visit_agents(); }
 	}
 }
 
@@ -2649,6 +2977,11 @@ species player skills: [moving] {
 	int lost_games <- 0;                     // pieszy wylosował szybkiego (fast_play = skip)
 	bool in_park <- true;                    // Moduł 5
 	int visit_no <- 0;
+	float visit_a <- 1.0;                    // Moduł 5c: skłonność a_i
+	bool youth <- false;                     // Moduł 5c: dziecko przychodzące samo
+	int day_park <- 0;                       // Moduł 5c: cykle w parku dziś
+	int day_walk <- 0;                       // Moduł 5c: cykle marszu dziś
+	bool done_today <- false;                // Moduł 5c: trafił w limit dnia
 	map<player, int> first_met_visit;        // partner -> numer mojej wizyty, w której go poznałem
 	// Moduł 6 (stan potrzebny też bankowi)
 	int goal <- -1;                          // węzeł celu albo wejścia (-1 = brak)
@@ -3876,6 +4209,20 @@ experiment PD type: gui {
 	parameter "Zegar: koniec okna (h)" var: clock_end_hour category: "Moduł 4b – temperatura i ławki";
 	parameter "Przebieg = cały dzień (end_cycle z okna)" var: thermal_full_day category: "Moduł 4b – temperatura i ławki";
 	parameter "Liczba odwiedzających zależna od godziny i miesiąca" var: visit_profile_on category: "Moduł 5b – odwiedzający w ciągu dnia i roku";
+	parameter "Tryb odwiedzin (pool / agent)" var: visit_mode among: ["pool", "agent"] category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Kalibracja λ₀ (share / rate)" var: visit_calib among: ["share", "rate"] category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Wejścia na dzień – dorośli (rate)" var: visit_rate_per_day category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Wejścia na dzień – starsi (rate)" var: visit_rate_per_day_older category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Udział starszych wśród obecnych (−1 = jak w puli)" var: visit_older_share category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Rozrzut skłonności a_i (σ)" var: visit_propensity_sigma category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Typ dnia (workday / free)" var: visit_day_type among: ["workday", "free"] category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Udział dzieci przychodzących same" var: visit_child_alone_share min: 0.0 max: 1.0 category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Upał skraca pobyt" var: visit_heat_stay_on category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Ciemność zmniejsza wejścia" var: dark_visit_on category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Mnożnik wejść po zmroku" var: dark_d min: 0.0 max: 1.0 category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Dzienne limity marszu i pobytu" var: visit_cap_on category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Limit pobytu (min/dzień)" var: visit_cap_stay_min category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Eksport visit_results.csv" var: visit_export category: "Moduł 5c – decyzja o wyjściu do parku";
 	parameter "Długość cyklu (s)" var: cycle_seconds category: "Moduł 4b – temperatura i ławki";
 	parameter "T50: połowa chce cienia (°C)" var: shade_t50 category: "Moduł 4b – temperatura i ławki";
 	parameter "Waga dopasowania cieplnego ławki" var: bench_thermal_w category: "Moduł 4b – temperatura i ławki";
