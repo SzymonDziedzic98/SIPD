@@ -227,6 +227,10 @@ DEFAULTS = {
     "visit_rate_per_day_older": 0.254,  # rate: starsi (frail, aided) (GUS BCL 2023: 25,4% osób 65+)
     "visit_older_share": -1.0,          # share: docelowy udział starszych wśród obecnych; −1 = jak w puli (W-r b/c:
                                         # Staszica 0,29, Południowy 0,36, Grabiszyński 0,37, Szczytnicki 0,38, Zachodni 0,41)
+    "visit_park": "",                   # W-r c: park -> domyślny udział starszych wśród obecnych (gdy visit_older_share = −1);
+                                        # "" = bez; wartości z tabele_wejsciowe_5c.py (spis 2021 × GUS BCL 2023)
+    "visit_share_ref": "5b",            # cel share: "5b" = średnia s(t) z 5b w oknie dnia (ta sama średnia liczba osób
+                                        # co w 5b, osobno zwykli i starsi); "share" = bank_present_share wprost
     "visit_stay_factor_older": 1.0,     # średni pobyt starszych × bank_mean_stay [założenie]
     "visit_propensity_sigma": 0.5,      # a_i ~ lognormalny, średnia 1 (W-d) [założenie; wrażliwość 0–1]
     "visit_day_type": "workday",        # "workday" | "free": dostępność czasowa G (W-f); w wolny G = 1
@@ -485,7 +489,9 @@ GUI_PARAMETERS = [
         ("visit_calib", "Kalibracja λ₀ (share / rate)"),
         ("visit_rate_per_day", "Wejścia na dzień – dorośli (rate)"),
         ("visit_rate_per_day_older", "Wejścia na dzień – starsi (rate)"),
-        ("visit_older_share", "Udział starszych wśród obecnych (−1 = jak w puli)"),
+        ("visit_older_share", "Udział starszych wśród obecnych (−1 = wg parku albo jak w puli)"),
+        ("visit_park", "Park (udział starszych, W-r)"),
+        ("visit_share_ref", "Cel udziału (5b / share)"),
         ("visit_propensity_sigma", "Rozrzut skłonności a_i (σ)"),
         ("visit_day_type", "Typ dnia (workday / free)"),
         ("visit_child_alone_share", "Udział dzieci przychodzących same"),
@@ -561,6 +567,10 @@ PAYOFF_PRESETS = {
 class ModelError(Exception):
     """Odpowiednik `error` w GAML."""
 
+
+# Moduł 5c, W-r: udział starszych wśród spacerowiczów wg parku (65+ w 900 m × skłonność do spaceru, GUS BCL 2023)
+VISIT_PARK_OLDER_SHARE = {"staszica": 0.290, "poludniowy": 0.362, "grabiszynski": 0.365, "szczytnicki": 0.378,
+                          "zachodni": 0.413}
 
 # Moduł 5c: węzły i wagi kwadratury Gaussa–Hermite'a (9 punktów)
 _GH9 = [(-3.1909932017815276, 3.960697726326438e-05), (-2.266580584531843, 0.004943624275536947),
@@ -2925,6 +2935,10 @@ class Model:
             raise ModelError("visit_older_share: −1 albo [0, 1): %s" % P.visit_older_share)
         if P.visit_rate_per_day <= 0 or P.visit_rate_per_day_older <= 0:
             raise ModelError("visit_rate_per_day(_older) > 0")
+        if P.visit_park and P.visit_park not in VISIT_PARK_OLDER_SHARE:
+            raise ModelError("visit_park: %s albo pusty, nie %s" % (" / ".join(VISIT_PARK_OLDER_SHARE), P.visit_park))
+        if P.visit_share_ref not in ("5b", "share"):
+            raise ModelError("visit_share_ref: 5b / share, nie %s" % P.visit_share_ref)
         rng = self.visit_rng = random.Random(zlib.crc32(("visit-%d" % self.seed).encode()))
         units = [p for p in self.players if p.group_lead is None and not p.through]
         if P.visit_child_alone_share > 0:          # W-g (S): dzieci mogą przychodzić same
@@ -2941,18 +2955,24 @@ class Model:
         for p in units:
             size[self.visit_profile(p)] += 1 + len(p.grp_adults)
         total = sum(size.values())
-        s = P.bank_present_share
+        if P.visit_share_ref == "5b":               # średnia s(t) z 5b w oknie dnia (zwykli i dzieci: tabela zwykłych)
+            n = int(math.ceil((P.clock_end_hour - P.clock_start_hour) * 3600.0 / P.cycle_seconds / 40))
+            sg = {g: sum(self.bank_share(k * 40, g == "older") for k in range(n)) / n for g in self.VISIT_PROFILES}
+        else:
+            sg = dict.fromkeys(self.VISIT_PROFILES, P.bank_present_share)
+        s = sum(size[g] * sg[g] for g in self.VISIT_PROFILES) / max(1, total)
+        r = P.visit_older_share if P.visit_older_share >= 0 else VISIT_PARK_OLDER_SHARE.get(P.visit_park, -1.0)
         for g in self.VISIT_PROFILES:
             if size[g] == 0:
                 continue
             if P.visit_calib == "rate":
                 tgt = P.visit_rate_per_day_older if g == "older" else P.visit_rate_per_day
-            elif P.visit_older_share < 0 or size["older"] == 0 or size["older"] == total:
-                tgt = s
+            elif r < 0 or size["older"] == 0 or size["older"] == total:
+                tgt = sg[g]
             elif g == "older":
-                tgt = P.visit_older_share * s * total / size["older"]
+                tgt = r * s * total / size["older"]
             else:
-                tgt = (1.0 - P.visit_older_share) * s * total / (total - size["older"])
+                tgt = (1.0 - r) * s * total / (total - size["older"])
             self.visit_target[g] = tgt
             idx = 1 if P.visit_calib == "rate" else 0
             lo, hi = 1e-12, 1.0
@@ -6411,7 +6431,7 @@ def t_visit_agent_requires_profile_and_valid_params():
 
 
 def t_visit_agent_share_calibration_hits_target():
-    m = _visit_model(visit_cap_on=False, bank_present_share=0.1, visit_export=True)
+    m = _visit_model(visit_cap_on=False, bank_present_share=0.1, visit_export=True, visit_share_ref="share")
     assert abs(m._visit_expect("regular", m.visit_lam0["regular"])[0] - 0.1) < 1e-6
     while m.cycle <= m.p.end_cycle:
         m.step()
@@ -6479,11 +6499,27 @@ def t_visit_agent_daily_cap_blocks_return():
 
 def t_visit_agent_older_share_target():
     m = _rest_model(compat_N=400, frail_share=0.2, bank_on=True, bank_present_share=0.1, visit_profile_on=True,
-                    visit_mode="agent", visit_older_share=0.4, visit_cap_on=False, thermal_month=7)
+                    visit_mode="agent", visit_older_share=0.4, visit_cap_on=False, thermal_month=7, visit_share_ref="share")
     t = m.visit_target
     n_old, n = m.visit_stat["older"]["persons"], len(m.players)
     assert abs(t["older"] * n_old / (0.1 * n) - 0.4) < 1e-9
     assert abs((t["older"] * n_old + t["regular"] * (n - n_old)) / n - 0.1) < 1e-9
+    z = _rest_model(compat_N=400, frail_share=0.2, bank_on=True, visit_profile_on=True, visit_mode="agent",
+                    visit_park="zachodni", visit_cap_on=False, thermal_month=7, visit_share_ref="share")
+    assert abs(z.visit_target["older"] * z.visit_stat["older"]["persons"] / (z.p.bank_present_share * n) - 0.413) < 1e-9
+
+
+def t_visit_agent_share_ref_5b_matches_pool_mean():
+    # cel = średnia s(t) z 5b w oknie dnia, więc przełączenie 5b -> 5c nie zmienia średniej liczby osób
+    m = _visit_model(bank_present_share=0.25)
+    n = int(math.ceil(16 * 3600 / m.p.cycle_seconds / 40))
+    mean5b = sum(m.bank_share(k * 40) for k in range(n)) / n
+    assert abs(m.visit_target["regular"] - mean5b) < 1e-12 and mean5b < 0.25
+    try:
+        _visit_model(visit_park="xyz")
+        assert False
+    except ModelError:
+        pass
 
 
 def t_visit_agent_youth_and_groups():

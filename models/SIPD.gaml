@@ -534,6 +534,10 @@ global {
 	float visit_rate_per_day <- 0.135;      // GUS BCL 2023: spaceruje ok. 13,5% osób 20–59
 	float visit_rate_per_day_older <- 0.254;   // GUS BCL 2023: 25,4% osób 65+
 	float visit_older_share <- -1.0;        // share: udział starszych wśród obecnych; −1 = jak w puli (W-r)
+	string visit_park <- "";                // W-r c: park -> udział starszych wśród obecnych (gdy visit_older_share = −1)
+	map<string, float> visit_park_older_share <- ["staszica"::0.290, "poludniowy"::0.362, "grabiszynski"::0.365,
+		"szczytnicki"::0.378, "zachodni"::0.413];   // 65+ w 900 m × skłonność do spaceru (GUS BCL 2023)
+	string visit_share_ref <- "5b";         // cel share: "5b" = średnia s(t) z 5b w oknie dnia; "share" = bank_present_share
 	float visit_stay_factor_older <- 1.0;
 	float visit_propensity_sigma <- 0.5;    // a_i lognormalny, średnia 1 (W-d) [założenie]
 	string visit_day_type <- "workday";     // workday | free (W-f)
@@ -1418,6 +1422,8 @@ global {
 		}
 		if !(visit_older_share < 0 or (visit_older_share >= 0 and visit_older_share < 1)) { error "visit_older_share: −1 albo [0, 1): " + visit_older_share; }
 		if visit_rate_per_day <= 0 or visit_rate_per_day_older <= 0 { error "visit_rate_per_day(_older) > 0"; }
+		if visit_park != "" and !(visit_park_older_share contains_key visit_park) { error "visit_park: nieznany park " + visit_park; }
+		if !(visit_share_ref in ["5b", "share"]) { error "visit_share_ref: 5b / share, nie " + visit_share_ref; }
 		visit_active <- true;
 		visit_units <- list(player) where (each.group_lead = nil and !each.through);
 		if visit_child_alone_share > 0 {           // W-g (S): dzieci mogą przychodzić same
@@ -1434,18 +1440,28 @@ global {
 		map<string, int> size <- ["regular"::0, "older"::0, "youth"::0];
 		loop p over: visit_units { string g <- visit_profile(p); size[g] <- size[g] + 1 + length(p.grp_adults); }
 		int total <- size["regular"] + size["older"] + size["youth"];
-		float s <- bank_present_share;
+		map<string, float> sg <- ["regular"::bank_present_share, "older"::bank_present_share, "youth"::bank_present_share];
+		if visit_share_ref = "5b" {                // średnia s(t) z 5b w oknie dnia (dzieci: tabela zwykłych)
+			int nst <- int(ceil((clock_end_hour - clock_start_hour) * 3600.0 / cycle_seconds / 40));
+			loop g over: ["regular", "older", "youth"] {
+				float acc <- 0.0;
+				loop k from: 0 to: nst - 1 { acc <- acc + bank_share(k * 40, g = "older"); }
+				sg[g] <- acc / nst;
+			}
+		}
+		float s <- (size["regular"] * sg["regular"] + size["older"] * sg["older"] + size["youth"] * sg["youth"]) / max(1, total);
+		float r <- visit_older_share >= 0 ? visit_older_share : (visit_park_older_share contains_key visit_park ? visit_park_older_share[visit_park] : -1.0);
 		loop g over: ["regular", "older", "youth"] {
 			if size[g] > 0 {
 				float tgt;
 				if visit_calib = "rate" {
 					tgt <- g = "older" ? visit_rate_per_day_older : visit_rate_per_day;
-				} else if visit_older_share < 0 or size["older"] = 0 or size["older"] = total {
-					tgt <- s;
+				} else if r < 0 or size["older"] = 0 or size["older"] = total {
+					tgt <- sg[g];
 				} else if g = "older" {
-					tgt <- visit_older_share * s * total / size["older"];
+					tgt <- r * s * total / size["older"];
 				} else {
-					tgt <- (1.0 - visit_older_share) * s * total / (total - size["older"]);
+					tgt <- (1.0 - r) * s * total / (total - size["older"]);
 				}
 				visit_target[g] <- tgt;
 				int idx <- visit_calib = "rate" ? 1 : 0;
@@ -4213,7 +4229,9 @@ experiment PD type: gui {
 	parameter "Kalibracja λ₀ (share / rate)" var: visit_calib among: ["share", "rate"] category: "Moduł 5c – decyzja o wyjściu do parku";
 	parameter "Wejścia na dzień – dorośli (rate)" var: visit_rate_per_day category: "Moduł 5c – decyzja o wyjściu do parku";
 	parameter "Wejścia na dzień – starsi (rate)" var: visit_rate_per_day_older category: "Moduł 5c – decyzja o wyjściu do parku";
-	parameter "Udział starszych wśród obecnych (−1 = jak w puli)" var: visit_older_share category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Udział starszych wśród obecnych (−1 = wg parku albo jak w puli)" var: visit_older_share category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Park (udział starszych, W-r)" var: visit_park among: ["", "staszica", "poludniowy", "grabiszynski", "szczytnicki", "zachodni"] category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "Cel udziału (5b / share)" var: visit_share_ref among: ["5b", "share"] category: "Moduł 5c – decyzja o wyjściu do parku";
 	parameter "Rozrzut skłonności a_i (σ)" var: visit_propensity_sigma category: "Moduł 5c – decyzja o wyjściu do parku";
 	parameter "Typ dnia (workday / free)" var: visit_day_type among: ["workday", "free"] category: "Moduł 5c – decyzja o wyjściu do parku";
 	parameter "Udział dzieci przychodzących same" var: visit_child_alone_share min: 0.0 max: 1.0 category: "Moduł 5c – decyzja o wyjściu do parku";
