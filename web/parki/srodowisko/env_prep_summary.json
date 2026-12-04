@@ -1,0 +1,47 @@
+{
+ "staszica": {
+  "odcinki": 70,
+  "odcinki_z_noise_db": 70,
+  "odcinki_z_postojem": 17,
+  "lawki": 30,
+  "lawki_z_noise_db": 30,
+  "lawki_z_atraktorem": 10,
+  "atraktory_w_parku": 5
+ },
+ "poludniowy": {
+  "odcinki": 241,
+  "odcinki_z_noise_db": 223,
+  "odcinki_z_postojem": 23,
+  "lawki": 165,
+  "lawki_z_noise_db": 123,
+  "lawki_z_atraktorem": 38,
+  "atraktory_w_parku": 10
+ },
+ "grabiszynski": {
+  "odcinki": 330,
+  "odcinki_z_noise_db": 138,
+  "odcinki_z_postojem": 18,
+  "lawki": 69,
+  "lawki_z_noise_db": 22,
+  "lawki_z_atraktorem": 17,
+  "atraktory_w_parku": 16
+ },
+ "zachodni": {
+  "odcinki": 710,
+  "odcinki_z_noise_db": 620,
+  "odcinki_z_postojem": 31,
+  "lawki": 294,
+  "lawki_z_noise_db": 266,
+  "lawki_z_atraktorem": 36,
+  "atraktory_w_parku": 19
+ },
+ "szczytnicki": {
+  "odcinki": 719,
+  "odcinki_z_noise_db": 392,
+  "odcinki_z_postojem": 111,
+  "lawki": 223,
+  "lawki_z_noise_db": 106,
+  "lawki_z_atraktorem": 59,
+  "atraktory_w_parku": 50
+ }
+}
