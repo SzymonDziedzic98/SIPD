@@ -487,6 +487,48 @@ global {
 	float k_heat_aided <- 0.015;
 	float path_shade_default <- 0.0;       // udział cienia odcinka bez pola shade / shade_leafless
 	bool thermal_export <- false;          // thermal_results.csv
+
+	// --- Moduł 9: hałas, powietrze, atraktory (decyzje H, P, R; domyślnie wyłączony; jak EnvMod w porcie) ---
+	// dane: web/parki/srodowisko/ z env_prep.py (sieć z polami noise_db, att_stop_n; ławki z noise_db, att_<typ>)
+	bool noise_on <- false;                // hałas (SMH 2022, suma LDWN; H-a a, H-g a: stała mapa)
+	float noise_default_db <- 50.0;        // odcinek / ławka bez wartości (poniżej progu mapy 55 dB)
+	float noise_l0 <- 55.0;                // N1: próg „cichego obszaru” (dB)
+	float noise_beta_bench <- 0.05;        // N1: waga ławki × exp(−β·max(0, L − L0)); wrażliwość 0–0,1 (H-b a)
+	float noise_beta_path <- 0.05;         // N1: logit wyboru odcinka −β·max(0, L − L0)
+	bool noise_recovery_on <- true;        // N2: odzysk energii × r(L) (Alvarsson 2010; H-c a)
+	float noise_r_lo <- 50.0;              // N2: r = 1 do noise_r_lo dB, liniowo do noise_r_min przy noise_r_hi
+	float noise_r_hi <- 80.0;
+	float noise_r_min <- 0.63;
+	float noise_l0_shift_older <- 0.0;     // H-f a: jedna krzywa; wrażliwość: starsi L0 − 3 dB
+	float noise_r_older_female_mult <- 1.0;   // H-f a: wrażliwość: starsze kobiety (1 − r) × 1,3
+	float noise_visit_beta <- 0.0;         // N4 (H-e b): tylko wrażliwość; λ × exp(−β·max(0, L_parku − L0))
+	float env_bench_m <- 30.0;             // N1/R1: metry drogi za jednostkę log-wagi ławki [założenie]
+	bool air_on <- false;                  // A1 (P-a c): tylko analiza wrażliwości; mnożnik λ w Module 5c
+	string air_file <- "";                 // air_hourly.csv (month, hour, air_mult) z env_prep.py (P-b a)
+	string air_mode <- "table";            // "table" = typowy dzień miesiąca z GIOŚ; "class" = cały dzień w klasie air_class
+	int air_class <- 4;                    // 0 bardzo dobry … 5 bardzo zły
+	list<float> air_mullan <- [1.0, 1.0, 0.94, 0.90, 0.78, 0.62];   // mnożnik wejść wg klasy PIJP (Mullan)
+	bool att_on <- false;                  // R1/R2: atraktory w wyborze ławki (R-c a)
+	float att_w <- 0.5;                    // R1: waga ławki × (1 + att_w · Σ a_typ · s_typ)
+	float att_a_water <- 1.0;
+	float att_a_fountain <- 1.0;
+	float att_a_view <- 1.0;
+	float att_a_artwork <- 0.6;
+	float att_a_playground <- 0.2;         // plac zabaw: reszta
+	float att_a_playground_carer <- 0.6;   // plac zabaw: opiekun z dzieckiem (Moduł 7)
+	float att_older_mult <- 1.2;           // R2: starsi – woda i widok × 1,2
+	bool att_stop_on <- false;             // R3 (R-d a): krótki postój przy atraktorze, analiza wrażliwości
+	float att_stop_p <- 0.1;               // p postoju na atraktor w odległości <= 10 m od odcinka
+	float att_stop_min_s <- 30.0;
+	float att_stop_max_s <- 60.0;
+	bool env_export <- false;              // env_results.csv
+	bool env_active <- false;
+	map<int, float> env_zone_L <- [];      // węzeł strefy -> średni LDWN ławek
+	map<int, list<float>> env_zone_att <- [];   // węzeł strefy -> średnie s_typ (water, fountain, view, artwork, playground)
+	map<string, float> env_edge_L <- [];   // "a_b" (a < b) -> LDWN odcinka
+	map<string, int> env_edge_stop <- [];  // "a_b" -> liczba atraktorów <= 10 m
+	float env_park_L <- 50.0;              // N4: mediana L odcinków
+	map<int, float> env_air <- [];         // godzina -> mnożnik (air_mode = table)
 	bool thermal_active <- false;
 	map<int, list<float>> th_rows <- [];       // godzina -> [t_air, utci_shade, utci_sun, leaf_on]
 	map<int, float> th_t_typ <- [];            // Moduł 5b: godzina -> Ta dnia typowego (odniesienie)
@@ -824,7 +866,8 @@ global {
 				: place_nodes(rest_zone_count, rest_zone_placement);
 			rest_hop <- next_hop_to(rest_zones, map<string, bool>([]));
 			rest_active <- true;
-			if bench_choice_on or (thermal_on and bench_thermal_w > 0) { do setup_benches(); }   // 4c albo 4b (T1)
+			if bench_choice_on or (thermal_on and bench_thermal_w > 0)   // 4c albo 4b (T1)
+				or (noise_on and noise_beta_bench > 0) or (att_on and att_w > 0) { do setup_benches(); }   // albo 9 (N1, R1)
 			ask player {
 				if aided_share = 0.0 {
 					frail <- flip(frail_share);                    // jak dotąd: ta sama sekwencja losowań
@@ -924,6 +967,137 @@ global {
 	float th_zone_sun_of(int v) {
 		if !(th_zone_sun contains_key v) { return bench_sun_default; }
 		return th_leaf_on ? th_zone_sun[v][0] : th_zone_sun[v][1];
+	}
+
+	// Moduł 9: dane hałasu, atraktorów i powietrza (jak EnvMod.__init__)
+	action setup_env {
+		if !real_env or well_mixed { error "Moduł 9 (noise_on / att_on) wymaga sieci ścieżek (real_env, bez well_mixed)."; }
+		if (air_on or noise_visit_beta > 0) and !(bank_on and visit_mode = "agent") {
+			error "Moduł 9: air_on i noise_visit_beta działają w Module 5c (bank_on, visit_mode = agent).";
+		}
+		if noise_r_hi <= noise_r_lo or noise_r_min < 0 or noise_r_min > 1 { error "Moduł 9: noise_r_hi > noise_r_lo i 0 <= noise_r_min <= 1."; }
+		if att_stop_max_s < att_stop_min_s or att_stop_min_s < 0 { error "Moduł 9: 0 <= att_stop_min_s <= att_stop_max_s."; }
+		if (noise_on or att_on) and !rest_on { write "OSTRZEŻENIE: Moduł 9 bez rest_on – działa tylko ruch (N1 odcinki, R3 postój)."; }
+		env_zone_L <- [];
+		env_zone_att <- [];
+		if rest_on and rest_zone_file != "" {
+			map<int, list<float>> acc <- [];
+			list<point> pool <- network_cleanup ? placement_vertices : nodes;
+			loop g over: file(rest_zone_file).contents {
+				geometry gg <- geometry(g);
+				int v <- node_idx[pool closest_to gg.location];
+				float L <- (gg get "noise_db") != nil ? float(gg get "noise_db") : noise_default_db;
+				list<float> a <- acc contains_key v ? acc[v] : [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+				list<string> tt <- ["att_water", "att_fountain", "att_view", "att_artwork", "att_playground"];
+				list<float> b <- [a[0] + L, a[1] + 1];
+				loop k from: 0 to: 4 { b <+ a[k + 2] + ((gg get tt[k]) != nil ? float(gg get tt[k]) : 0.0); }
+				acc[v] <- b;
+			}
+			loop v over: acc.keys {
+				env_zone_L[v] <- acc[v][0] / acc[v][1];
+				env_zone_att[v] <- [acc[v][2] / acc[v][1], acc[v][3] / acc[v][1], acc[v][4] / acc[v][1],
+					acc[v][5] / acc[v][1], acc[v][6] / acc[v][1]];
+			}
+		}
+		env_edge_L <- [];
+		env_edge_stop <- [];
+		map<string, bool> all_e <- [];
+		loop sg over: path_segment {
+			list<point> pts <- sg.shape.points;
+			if (node_idx contains_key first(pts)) and (node_idx contains_key last(pts)) {
+				int a <- node_idx[first(pts)];
+				int b <- node_idx[last(pts)];
+				if a != b {
+					string k <- string(min(a, b)) + "_" + string(max(a, b));
+					all_e[k] <- true;
+					if sg.noise_db >= 0 { env_edge_L[k] <- sg.noise_db; }
+					if sg.att_stop_n > 0 { env_edge_stop[k] <- sg.att_stop_n; }
+				}
+			}
+		}
+		list<float> ls <- (all_e.keys collect (env_edge_L contains_key each ? env_edge_L[each] : noise_default_db)) sort_by each;
+		env_park_L <- empty(ls) ? noise_default_db : ls[length(ls) div 2];
+		env_air <- [];
+		if air_on and air_mode = "table" {
+			if air_file = "" { error "Moduł 9: air_mode = table wymaga air_file (air_hourly.csv)."; }
+			matrix mx <- matrix(csv_file(air_file, ",", true));
+			loop r from: 0 to: mx.rows - 1 {
+				if int(mx[0, r]) = thermal_month { env_air[int(mx[1, r])] <- float(mx[2, r]); }
+			}
+			if length(env_air) != 24 { error "Moduł 9: " + air_file + " nie ma 24 godzin miesiąca " + thermal_month; }
+		} else if air_on and air_mode != "class" {
+			error "air_mode: table / class, nie " + air_mode;
+		}
+		env_active <- true;
+	}
+
+	float env_zone_noise (int z) { return env_zone_L contains_key z ? env_zone_L[z] : noise_default_db; }
+
+	float env_edge_noise (int a, int b) {
+		string k <- string(min(a, b)) + "_" + string(max(a, b));
+		return env_edge_L contains_key k ? env_edge_L[k] : noise_default_db;
+	}
+
+	float env_l0 (bool older) { return noise_l0 + (older ? noise_l0_shift_older : 0.0); }
+
+	// R1/R2: Σ a_typ · s_typ ławek strefy z (older = decydujący starszy, carer = jednostka z dzieckiem)
+	float env_att_score (bool older, bool carer, int z) {
+		if !(env_zone_att contains_key z) { return 0.0; }
+		list<float> s <- env_zone_att[z];
+		float om <- older ? att_older_mult : 1.0;
+		return att_a_water * om * s[0] + att_a_fountain * s[1] + att_a_view * om * s[2] + att_a_artwork * s[3]
+			+ (carer ? att_a_playground_carer : att_a_playground) * s[4];
+	}
+
+	// N1 + R1 jako metry drogi: env_bench_m × (−ln waga)
+	float env_bench_cost (bool older, bool carer, int z) {
+		float c <- 0.0;
+		if noise_on and noise_beta_bench > 0 { c <- c + noise_beta_bench * max(0.0, env_zone_noise(z) - env_l0(older)); }
+		if att_on and att_w > 0 { c <- c - ln(1.0 + att_w * env_att_score(older, carer, z)); }
+		return env_bench_m * c;
+	}
+
+	// N2: mnożnik odzysku energii na ławce w strefie z
+	float env_recovery (bool older, string sx, int z) {
+		if !(noise_on and noise_recovery_on) { return 1.0; }
+		float t <- min(1.0, max(0.0, (env_zone_noise(z) - noise_r_lo) / (noise_r_hi - noise_r_lo)));
+		float drop <- t * (1.0 - noise_r_min);
+		if older and sx = "F" { drop <- drop * noise_r_older_female_mult; }
+		return max(0.0, 1.0 - drop);
+	}
+
+	// A1 i N4: mnożnik λ wejść (poza kalibracją λ₀)
+	float env_visit_mult (int hour) {
+		float f <- 1.0;
+		if air_on { f <- f * (air_mode = "table" ? env_air[hour] : air_mullan[air_class]); }
+		if noise_on and noise_visit_beta > 0 { f <- f * exp(-noise_visit_beta * max(0.0, env_park_L - noise_l0)); }
+		return f;
+	}
+
+	// env_results.csv: wiersz = profil wieku × przebieg (jak _reflex_export_env)
+	reflex export_env when: env_export and env_active and cycle = end_cycle {
+		loop g over: ["regular", "frail", "aided"] {
+			list<player> ps <- g = "regular" ? player where (!each.frail and !each.aided)
+				: (g = "frail" ? player where each.frail : player where each.aided);
+			int n <- length(ps);
+			if n > 0 {
+				int r <- sum(ps collect each.m9_rest_n);
+				int en <- sum(ps collect each.m9_edge_n);
+				save [variant_name, seed, g, n, sum(ps collect each.m9_rest_n) / n,
+					r > 0 ? string(sum(ps collect each.m9_rest_L) / r) : "n/a",
+					r > 0 ? string(sum(ps collect each.m9_rest_55) / r) : "n/a",
+					r > 0 ? string(sum(ps collect each.m9_rest_65) / r) : "n/a",
+					r > 0 ? string(sum(ps collect each.m9_rest_r) / r) : "n/a",
+					r > 0 ? string(sum(ps collect each.m9_rest_A) / r) : "n/a",
+					r > 0 ? string(sum(ps collect each.m9_rest_att) / r) : "n/a",
+					en > 0 ? string(sum(ps collect each.m9_edge_L) / en) : "n/a",
+					sum(ps collect each.m9_stops) / n, env_park_L, length(env_zone_L), length(env_edge_L),
+					length(env_edge_stop), noise_on, noise_l0, noise_beta_bench, noise_beta_path, noise_recovery_on,
+					noise_r_min, noise_l0_shift_older, noise_r_older_female_mult, noise_visit_beta, env_bench_m,
+					air_on, air_mode, air_class, att_on, att_w, att_older_mult, att_stop_on, att_stop_p, thermal_month]
+					to: "../results/env_results.csv" rewrite: false format: "csv" header: false;
+			}
+		}
 	}
 
 	reflex thermal_clock when: thermal_active {
@@ -1511,6 +1685,7 @@ global {
 		}
 		float lam <- visit_lam0[g] * p.visit_a * f;
 		if sex_on and p.sex = "F" { lam <- lam * visit_sex_factor_female; }
+		if env_active and (air_on or noise_visit_beta > 0) { lam <- lam * env_visit_mult(int(visit_time(cyc)) mod 24); }   // Moduł 9: A1, N4
 		return lam;
 	}
 
@@ -2612,6 +2787,7 @@ Aktualnie : T=" + payoff_T + " R=" + payoff_R + " P=" + payoff_P + " S=" + payof
 		if kin_on { do setup_families(); }
 		if rest_on { do setup_rest_zones(); }
 		if thermal_on { do setup_thermal(); }
+		if noise_on or att_on or att_stop_on or air_on { do setup_env(); }
 		if bank_on {
 			do setup_bank();
 			create bank_keeper;
@@ -2716,6 +2892,8 @@ grid environment_cell width: grid_cols height: grid_rows neighbors: 8 {
 species path_segment {
 	float shade <- -1.0;                     // Moduł 4b: udział cienia odcinka z pliku sieci (-1 = brak pola)
 	float shade_leafless <- -1.0;
+	float noise_db <- -1.0;                  // Moduł 9: LDWN odcinka (-1 = brak pola)
+	int att_stop_n <- 0;                     // Moduł 9 (R3): atraktory <= 10 m od odcinka
 	aspect default {
 		draw shape color: #sienna width: 2;
 	}
@@ -2960,6 +3138,18 @@ species player skills: [moving] {
 	float th_t50 <- 0.0;                     // T1: własny próg „chcę cienia” (°C)
 	float rest_end <- -1.0;                  // T2: energia końca bieżącego odpoczynku (< 0 = rest_target)
 	int th_rest_n <- 0;
+	// Moduł 9: liczniki (bez wpływu na nic przy wyłączonym module)
+	int m9_stop_left <- 0;                 // R3: cykle postoju przy atraktorze
+	int m9_stops <- 0;
+	int m9_rest_n <- 0;
+	float m9_rest_L <- 0.0;
+	int m9_rest_55 <- 0;
+	int m9_rest_65 <- 0;
+	float m9_rest_r <- 0.0;
+	float m9_rest_A <- 0.0;
+	int m9_rest_att <- 0;
+	int m9_edge_n <- 0;
+	float m9_edge_L <- 0.0;
 	float th_rest_match_sum <- 0.0;
 	int th_rest_mismatch_n <- 0;
 	int th_walk_cycles <- 0;
@@ -3415,7 +3605,11 @@ species player skills: [moving] {
 			environment_cell cell <- world.cell_at(c);
 			float fb <- (cell != nil and (personal_feedback contains_key cell)) ? personal_feedback[cell] : 0.0;
 			float social <- social_sensitivity > 0 ? social_score(c) : 0.0;
-			weights[c] <- exp(sensitivity * fb + social_sensitivity * social);
+			float lg <- sensitivity * fb + social_sensitivity * social;
+			if env_active and noise_on and noise_beta_path > 0 {   // Moduł 9 (N1): hałas odcinka
+				lg <- lg - noise_beta_path * max(0.0, world.env_edge_noise(node_idx[current_node], node_idx[c]) - world.env_l0(frail or aided));
+			}
+			weights[c] <- exp(lg);
 		}
 		return rnd_choice(weights);
 	}
@@ -3446,7 +3640,7 @@ species player skills: [moving] {
 			stop <- true;
 		}
 		if !stop {
-			if rest_active and target_node != nil and !at_target {
+			if rest_active and target_node != nil and !at_target and m9_stop_left = 0 {   // Moduł 9 (R3): w postoju bez zmęczenia
 				if thermal_active {                      // Moduł 4b (T3): upał i cień odcinka
 					float hf <- heat_factor();
 					th_walk_cycles <- th_walk_cycles + 1;
@@ -3462,7 +3656,10 @@ species player skills: [moving] {
 				if !empty(grp_adults) or !empty(ch_energy) { do group_walk_energy(); }   // Moduł 7
 			}
 			if real_env and !well_mixed and (target_node = nil or location = target_node) { do choose_target(); }
-			if real_env and !well_mixed and target_node != nil and location != target_node { do move_on_network(); }
+			if real_env and !well_mixed and target_node != nil and location != target_node {
+				if m9_stop_left > 0 { m9_stop_left <- m9_stop_left - 1; }   // Moduł 9 (R3): stoi przy atraktorze
+				else { do move_on_network(); }
+			}
 			if !real_env and !well_mixed { do wander(amplitude: 90.0); }
 			if !unlimited_games { do height_decay(); }
 			if unlimited_games or height = 0 { do try_play(); }
@@ -3476,18 +3673,23 @@ species player skills: [moving] {
 		if resting {
 			float rr <- aided ? rest_recovery_aided : (frail ? rest_recovery_frail : -1.0);   // Z2
 			float rend <- rest_end < 0 ? rest_target : rest_end;
-			energy <- min(rest_target, energy + (rr >= 0 ? rr : rest_recovery));
+			bool n2 <- env_active and noise_on and noise_recovery_on;   // Moduł 9 (N2): hałas spowalnia odzysk
+			int vz <- node_idx[current_node];
+			float rf <- n2 ? world.env_recovery(frail or aided, sex, vz) : 1.0;
+			energy <- min(rest_target, energy + (rr >= 0 ? rr : rest_recovery) * rf);
 			rest_cycles <- rest_cycles + 1;
 			if grp {                             // Moduł 7: grupa rusza, gdy odpocznie ten, kto ją zatrzymał
 				loop q over: grp_adults {
 					ask q {
 						float rq <- aided ? rest_recovery_aided : (frail ? rest_recovery_frail : -1.0);
-						energy <- min(rest_target, energy + (rq >= 0 ? rq : rest_recovery));
+						float rfq <- n2 ? world.env_recovery(frail or aided, sex, vz) : 1.0;
+						energy <- min(rest_target, energy + (rq >= 0 ? rq : rest_recovery) * rfq);
 						rest_cycles <- rest_cycles + 1;
 					}
 				}
 				if !empty(ch_energy) {
-					loop j from: 0 to: length(ch_energy) - 1 { ch_energy[j] <- min(rest_target, ch_energy[j] + rest_recovery); }
+					float rfc <- n2 ? world.env_recovery(false, "", vz) : 1.0;
+					loop j from: 0 to: length(ch_energy) - 1 { ch_energy[j] <- min(rest_target, ch_energy[j] + rest_recovery * rfc); }
 					ch_rest_cycles <- ch_rest_cycles + 1;
 				}
 				float we <- rest_who_kind = 0 ? energy : (rest_who_kind = 1 ? rest_who.energy : ch_energy[rest_who_child]);
@@ -3526,6 +3728,7 @@ species player skills: [moving] {
 				}
 				th_seeking <- false;
 			}
+			if env_active { do m9_on_rest(node_idx[current_node]); }
 			resting <- true;
 			rest_cycles <- rest_cycles + 1;
 			rest_bouts_n <- rest_bouts_n + 1;
@@ -3556,6 +3759,7 @@ species player skills: [moving] {
 		} else {
 			point new_target <- choose_direction(neighbors);
 			if bypass_active and ((outside contains_key (string(cur) + "|" + string(node_idx[new_target])))) { used_bypass <- true; }
+			if env_active { do m9_on_edge(node_idx[current_node], node_idx[new_target]); }   // Moduł 9: licznik, R3
 			prev_node <- current_node;
 			path_pts <- ((edge_geom contains_key current_node) and (edge_geom[current_node] contains_key new_target))
 				? edge_geom[current_node][new_target] : [current_node, new_target];
@@ -3581,7 +3785,7 @@ species player skills: [moving] {
 			loop while: left > 1.0e-9 and at_target and !stop_at_node() and hops < 1000 {
 				hops <- hops + 1;
 				do choose_target();
-				if empty(path_pts) or at_target { break; }
+				if empty(path_pts) or at_target or m9_stop_left > 0 { break; }
 				left <- advance(left);
 			}
 		}
@@ -3668,11 +3872,40 @@ species player skills: [moving] {
 						float sun <- world.th_zone_sun_of(z);
 						cost <- cost - th_det * (th_t_air > dec_t50 ? 1.0 - sun : sun);   // = th_match(z) decydującego
 					}
+					if env_active { cost <- cost + world.env_bench_cost(dec.frail or dec.aided, !empty(ch_energy), z); }   // Moduł 9: N1, R1, R2
 					if best < 0 or cost < best_cost { best <- i; best_cost <- cost; }
 				}
 			}
 		}
 		return best;
+	}
+
+	// Moduł 9: wybrany odcinek a -> b: licznik hałasu i R3 (postój z p = 1 − (1 − p_stop)^n)
+	action m9_on_edge (int a, int b) {
+		m9_edge_n <- m9_edge_n + 1;
+		m9_edge_L <- m9_edge_L + world.env_edge_noise(a, b);
+		if att_stop_on and att_stop_p > 0 {
+			string k <- string(min(a, b)) + "_" + string(max(a, b));
+			int n <- env_edge_stop contains_key k ? env_edge_stop[k] : 0;
+			if n > 0 and rnd(1.0) < 1.0 - (1.0 - att_stop_p) ^ n {
+				float sec <- rnd(att_stop_min_s, att_stop_max_s);
+				m9_stop_left <- max(1, int(round(sec / cycle_seconds)));
+				m9_stops <- m9_stops + 1;
+			}
+		}
+	}
+
+	// Moduł 9: liczniki odpoczynku (hałas ławki, r, wynik atraktorów)
+	action m9_on_rest (int z) {
+		float L <- world.env_zone_noise(z);
+		m9_rest_n <- m9_rest_n + 1;
+		m9_rest_L <- m9_rest_L + L;
+		if L >= 55.0 { m9_rest_55 <- m9_rest_55 + 1; }
+		if L >= 65.0 { m9_rest_65 <- m9_rest_65 + 1; }
+		m9_rest_r <- m9_rest_r + world.env_recovery(frail or aided, sex, z);
+		float A <- world.env_att_score(frail or aided, !empty(ch_energy), z);
+		m9_rest_A <- m9_rest_A + A;
+		if A > 0 { m9_rest_att <- m9_rest_att + 1; }
 	}
 
 	// Moduł 4b (T1): dopasowanie cieplne strefy v: udział słońca, gdy chcę słońca, udział cienia, gdy chcę cienia
@@ -4248,6 +4481,26 @@ experiment PD type: gui {
 	parameter "Odpoczynek przy niedopasowanej ławce" var: dwell_mismatch_factor min: 0.0 max: 1.0 category: "Moduł 4b – temperatura i ławki";
 	parameter "k upału – starsi" var: k_heat_frail category: "Moduł 4b – temperatura i ławki";
 	parameter "Eksport thermal_results.csv" var: thermal_export category: "Moduł 4b – temperatura i ławki";
+	parameter "Hałas (mapa akustyczna 2022)" var: noise_on category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Próg hałasu L0 (dB)" var: noise_l0 category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "β hałasu – ławka" var: noise_beta_bench min: 0.0 max: 1.0 category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "β hałasu – ścieżka" var: noise_beta_path min: 0.0 max: 1.0 category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Hałas spowalnia odpoczynek r(L)" var: noise_recovery_on category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "r przy 80 dB" var: noise_r_min min: 0.0 max: 1.0 category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Przesunięcie L0 – starsi (dB)" var: noise_l0_shift_older category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Mnożnik (1 − r) – starsze kobiety" var: noise_r_older_female_mult category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "β hałasu parku w wejściach (wrażliwość)" var: noise_visit_beta category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Metry drogi za log-wagę ławki" var: env_bench_m category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Powietrze w wejściach (wrażliwość)" var: air_on category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Plik powietrza (air_hourly.csv)" var: air_file category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Powietrze: table / class" var: air_mode among: ["table", "class"] category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Klasa PIJP dnia (class)" var: air_class min: 0 max: 5 category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Atraktory w wyborze ławki" var: att_on category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Waga atraktorów" var: att_w min: 0.0 max: 2.0 category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Starsi: woda i widok ×" var: att_older_mult category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Krótki postój przy atraktorze" var: att_stop_on category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "p postoju" var: att_stop_p min: 0.0 max: 1.0 category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Eksport env_results.csv" var: env_export category: "Moduł 9 – hałas, powietrze, atraktory";
 	parameter "Grupy i dzieci" var: group_on category: "Moduł 7 – grupy i dzieci";
 	parameter "Udział jednostek 1–5 osób" var: group_size_shares category: "Moduł 7 – grupy i dzieci";
 	parameter "Spadek prędkości na osobę w grupie" var: group_speed_penalty min: 0.0 category: "Moduł 7 – grupy i dzieci";
