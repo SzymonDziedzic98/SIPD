@@ -167,6 +167,28 @@ DEFAULTS = {
     "bench_empty_detour_aided_m": 10.0,  # L2: to samo dla aided (z laską) [założenie]
     "bench_adjacent_penalty_m": 200.0,   # L3: kara (m) za ławkę, na której trzeba siąść tuż obok obcego
     "bench_export": False,             # bench_results.csv (wiersz = profil × przebieg)
+    # --- Moduł 7: grupy (pary, większe grupy) i dzieci (domyślnie wyłączony) ---
+    # odwiedzający (bez przechodzących) dzieleni na jednostki 1–5 osób; lider decyduje o ruchu,
+    # reszta idzie z nim; dzieci dodawane ponad compat_N, nie grają; członkowie nie grają ze sobą;
+    # źródła i założenia: doktorat/profile_agentow/grupy_i_dzieci_propozycja_2026-12-02.md
+    "group_on": False,
+    "group_size_shares": "0.34,0.30,0.18,0.12,0.06",  # udział jednostek o wielkości 1, 2, 3, 4, 5 osób
+    "group_speed_penalty": 0.03,       # prędkość grupy × (1 - kara × (n - 1)) (Moussaïd 2010: -0,04 m/s na osobę)
+    "child_share": 0.4,                # udział grup 2+ z dzieckiem (1 dziecko w parze, 1–2 w grupie 3+) [założenie]
+    "speed_factor_child": 0.8,         # mnożnik prędkości dziecka (6 lat 1,13 m/s, Rygelová 2023)
+    "fatigue_factor_child": 1.0,       # zmęczenie dziecka × zmęczenie zwykłego dorosłego [założenie]
+    "group_export": False,             # groups_results.csv (wiersz = typ jednostki × przebieg)
+    # Moduł 8 – płeć (domyślnie wyłączony; propozycja 2.12.2026, decyzje P-a..P-g = a)
+    "sex_on": False,
+    "female_share": 0.5,               # udział kobiet wśród dorosłych [założenie; obserwacje 35–53%]
+    "female_share_older": 0.5,         # udział kobiet wśród starszych (frail, aided) [założenie; czułość 0,4]
+    "speed_factor_female": 0.95,       # prędkość kobiet × (Bohannon, Andrews 2011: K/M 0,94–0,99 do 59 lat)
+    "speed_factor_female_older": 0.90,  # starsze kobiety × (K/M 0,925 w wieku 60–69, 0,90 w 70–79)
+    "fatigue_factor_female": 1.0,      # zmęczenie na metr × [brak danych]
+    "arrival_dist_factor_female": 1.0,  # droga do parku × (czułość 0,8: Zielona Góra 2,18 / 2,72 km)
+    "female_share_alone": 0.34,        # Moduł 7: udział kobiet wśród osób samych (Barcelona 66/34)
+    "female_share_with_child": 0.6,    # Moduł 7: udział kobiet wśród dorosłych w grupach z dzieckiem [założenie]
+    "sex_export": False,               # sex_results.csv (wiersz = płeć × profil × przebieg)
     # --- Moduł 5: bank odwiedzających (rotacja; domyślnie wyłączony) ---
     # compat_N = cała pula odwiedzających; w parku średnio bank_present_share z nich, reszta czeka w banku.
     # Wyjście z parku nie kasuje agenta: zachowuje strategię i całą pamięć partnerów.
@@ -195,6 +217,50 @@ DEFAULTS = {
     "visit_heat_t": 25.0,
     "visit_heat_slope": 0.03,
     "visit_heat_slope_older": 0.06,
+    # --- Moduł 5c: każdy agent sam decyduje o wejściu (visit_mode = "agent"; wymaga bank_on i visit_profile_on) ---
+    # wejście z domu: p = 1 − exp(−λ_i(t)), λ_i(t) = λ₀_g · a_i · H_g(h) · S(m) · W_g(Ta) · G_g(dzień, h) · D_g(t) · X_płeć
+    # (tabele H, S i funkcja W jak w 5b); wyjście: p = 1 − exp(−μ_i(t)), μ = 1 / pobyt_g, przy upale × 1 / W_stay
+    "visit_mode": "pool",               # "pool" = Moduł 5b (pula, dotąd) | "agent" = Moduł 5c (decyzja agenta)
+    "visit_calib": "share",             # "share": λ₀ dobrane tak, by średni udział w parku = bank_present_share;
+                                        # "rate": λ₀ z liczby wyjść na dzień (liczba w parku jest wynikiem)
+    "visit_rate_per_day": 0.135,        # rate: wejścia na jednostkę na dzień, dorośli (GUS BCL 2023: spaceruje ok. 13,5% osób 20–59)
+    "visit_rate_per_day_older": 0.254,  # rate: starsi (frail, aided) (GUS BCL 2023: 25,4% osób 65+)
+    "visit_older_share": -1.0,          # share: docelowy udział starszych wśród obecnych; −1 = jak w puli (W-r b/c:
+                                        # Staszica 0,29, Południowy 0,36, Grabiszyński 0,37, Szczytnicki 0,38, Zachodni 0,41)
+    "visit_park": "",                   # W-r c: park -> domyślny udział starszych wśród obecnych (gdy visit_older_share = −1);
+                                        # "" = bez; wartości z tabele_wejsciowe_5c.py (spis 2021 × GUS BCL 2023)
+    "visit_share_ref": "5b",            # cel share: "5b" = średnia s(t) z 5b w oknie dnia (ta sama średnia liczba osób
+                                        # co w 5b, osobno zwykli i starsi); "share" = bank_present_share wprost
+    "visit_stay_factor_older": 1.0,     # średni pobyt starszych × bank_mean_stay [założenie]
+    "visit_propensity_sigma": 0.5,      # a_i ~ lognormalny, średnia 1 (W-d) [założenie; wrażliwość 0–1]
+    "visit_day_type": "workday",        # "workday" | "free": dostępność czasowa G (W-f); w wolny G = 1
+    # G w dzień roboczy (godziny 0–23) [założenie: ok. 60% dorosłych 20–64 pracuje 8–16, GUS BCL 2023 do sprawdzenia]
+    "visit_avail_workday": [1.0] * 8 + [0.4] * 8 + [1.0] * 8,
+    "visit_avail_workday_older": [1.0] * 24,
+    "visit_avail_workday_child": [1.0] * 8 + [0.05] * 6 + [1.0] * 10,   # szkoła 8–14 (dzieci w grupie i samodzielne)
+    "visit_child_alone_share": 0.0,     # W-g: udział samotnych dorosłych (sam, nie starszy) zamienionych na dzieci
+                                        # przychodzące same (ok. 10+ lat) [założenie; źródło do znalezienia]
+    "visit_hour_factors_youth": [0.0] * 7 + [0.2, 0.3, 0.3, 0.4, 0.4, 0.5, 0.7, 1.0, 1.0, 1.0, 1.0, 0.8, 0.5, 0.2, 0.0,
+                                         0.0, 0.0],   # dzieci samodzielne: po szkole [założenie]
+    "visit_heat_stay_on": True,         # W-i (S): upał skraca cały pobyt: W_stay = max(0,3; 1 − k·max(0, Ta − visit_heat_t)),
+                                        # względem dnia typowego; k = visit_heat_slope(_older) [założenie, kierunek Klimek 2022]
+    "visit_sex_factor_female": 1.0,     # W-h: mnożnik λ kobiet (tylko sex_on), domyślnie 1, tylko wrażliwość
+    # W-m..W-p: ciemność; D = 1 w dzień, liniowo do dark_d między zachodem a końcem zmierzchu cywilnego (i rano od świtu
+    # cywilnego do wschodu); d = 0,62 (Uttley i Fotios 2017); tabele: środek miesiąca, Wrocław 2026, czas lokalny (NOAA)
+    "dark_visit_on": False,
+    "dark_d": 0.62,
+    "dark_d_female": -1.0,              # W-o (wrażliwość): ONS, wersja A 0,54; −1 = dark_d
+    "dark_d_male": -1.0,                # ONS, wersja A 0,70; −1 = dark_d
+    "sun_dawn_by_month": [7.188, 6.54, 5.589, 5.397, 4.366, 3.823, 4.148, 4.999, 5.865, 6.666, 6.517, 7.151],
+    "sun_rise_by_month": [7.825, 7.112, 6.138, 5.98, 5.044, 4.6, 4.884, 5.621, 6.421, 7.222, 7.125, 7.812],
+    "sun_set_by_month": [16.192, 17.092, 17.912, 19.757, 20.554, 21.13, 21.038, 20.271, 19.153, 18.028, 16.1, 15.753],
+    "sun_dusk_by_month": [16.829, 17.665, 18.461, 20.34, 21.232, 21.907, 21.774, 20.892, 19.71, 18.583, 16.707,
+                          16.414],
+    # W-s: dzienne limity; po przekroczeniu jednostka kończy wizytę i tego dnia nie wraca
+    "visit_cap_on": True,
+    "visit_cap_walk_min": [145.0, 120.0, 100.0],   # marsz (w parku, bez odpoczynku): zwykli, frail, aided (P99 NHANES)
+    "visit_cap_stay_min": 180.0,        # pobyt w parku na dzień (GUS BCL 2023: średnio 1:23 h u 65+, P96 przy σ 0,5)
+    "visit_export": False,              # visit_results.csv (wiersz = profil × przebieg)
     # --- Moduł 6: ruch z wejściami i celami (movement_mode = "destinations"; domyślnie wyłączony) ---
     # agent wchodzi wejściem, idzie najkrótszą drogą do kolejnych celów, zostaje w każdym na chwilę,
     # potem idzie do najbliższego wejścia i wychodzi (z bankiem: do banku; bez banku: wraca innym wejściem)
@@ -391,11 +457,50 @@ GUI_PARAMETERS = [
         ("bench_adjacent_penalty_m", "Kara za miejsce tuż obok obcego (m)"),
         ("bench_export", "Eksport bench_results.csv"),
     ]),
+    ("Moduł 7 – grupy i dzieci", [
+        ("group_on", "Grupy i dzieci"),
+        ("group_size_shares", "Udział jednostek 1–5 osób"),
+        ("group_speed_penalty", "Spadek prędkości na osobę w grupie"),
+        ("child_share", "Udział grup z dzieckiem (wśród 2+)"),
+        ("speed_factor_child", "Mnożnik prędkości – dziecko"),
+        ("fatigue_factor_child", "Mnożnik zmęczenia – dziecko"),
+        ("group_export", "Eksport groups_results.csv"),
+    ]),
+    ("Moduł 8 – płeć", [
+        ("sex_on", "Płeć agentów"),
+        ("female_share", "Udział kobiet"),
+        ("female_share_older", "Udział kobiet – starsi"),
+        ("speed_factor_female", "Mnożnik prędkości – kobiety"),
+        ("speed_factor_female_older", "Mnożnik prędkości – starsze kobiety"),
+        ("fatigue_factor_female", "Mnożnik zmęczenia – kobiety"),
+        ("arrival_dist_factor_female", "Mnożnik drogi do parku – kobiety"),
+        ("female_share_alone", "Udział kobiet wśród osób samych (grupy)"),
+        ("female_share_with_child", "Udział kobiet w grupach z dzieckiem"),
+        ("sex_export", "Eksport sex_results.csv"),
+    ]),
     ("Moduł 5 – bank odwiedzających", [
         ("bank_on", "Rotacja odwiedzających (bank)"),
         ("bank_present_share", "Udział puli obecny w parku"),
         ("bank_mean_stay", "Średnia długość wizyty (cykle)"),
         ("visit_profile_on", "Liczba odwiedzających zależna od godziny i miesiąca"),
+    ]),
+    ("Moduł 5c – decyzja o wyjściu do parku", [
+        ("visit_mode", "Tryb odwiedzin (pool / agent)"),
+        ("visit_calib", "Kalibracja λ₀ (share / rate)"),
+        ("visit_rate_per_day", "Wejścia na dzień – dorośli (rate)"),
+        ("visit_rate_per_day_older", "Wejścia na dzień – starsi (rate)"),
+        ("visit_older_share", "Udział starszych wśród obecnych (−1 = wg parku albo jak w puli)"),
+        ("visit_park", "Park (udział starszych, W-r)"),
+        ("visit_share_ref", "Cel udziału (5b / share)"),
+        ("visit_propensity_sigma", "Rozrzut skłonności a_i (σ)"),
+        ("visit_day_type", "Typ dnia (workday / free)"),
+        ("visit_child_alone_share", "Udział dzieci przychodzących same"),
+        ("visit_heat_stay_on", "Upał skraca pobyt"),
+        ("dark_visit_on", "Ciemność zmniejsza wejścia"),
+        ("dark_d", "Mnożnik wejść po zmroku"),
+        ("visit_cap_on", "Dzienne limity marszu i pobytu"),
+        ("visit_cap_stay_min", "Limit pobytu (min/dzień)"),
+        ("visit_export", "Eksport visit_results.csv"),
     ]),
     ("Moduł 6 – wejścia i cele ruchu", [
         ("movement_mode", "Tryb ruchu (default / destinations)"),
@@ -461,6 +566,18 @@ PAYOFF_PRESETS = {
 
 class ModelError(Exception):
     """Odpowiednik `error` w GAML."""
+
+
+# Moduł 5c, W-r: udział starszych wśród spacerowiczów wg parku (65+ w 900 m × skłonność do spaceru, GUS BCL 2023)
+VISIT_PARK_OLDER_SHARE = {"staszica": 0.290, "poludniowy": 0.362, "grabiszynski": 0.365, "szczytnicki": 0.378,
+                          "zachodni": 0.413}
+
+# Moduł 5c: węzły i wagi kwadratury Gaussa–Hermite'a (9 punktów)
+_GH9 = [(-3.1909932017815276, 3.960697726326438e-05), (-2.266580584531843, 0.004943624275536947),
+        (-1.468553289216668, 0.08847452739437657), (-0.7235510187528376, 0.4326515590025558),
+        (0.0, 0.7202352156060509), (0.7235510187528376, 0.4326515590025558),
+        (1.468553289216668, 0.08847452739437657), (2.266580584531843, 0.004943624275536947),
+        (3.1909932017815276, 3.960697726326438e-05)]
 
 
 class Params:
@@ -1025,6 +1142,8 @@ class Game:
                 p2.window_kin_given += d21
                 p1.window_kin_received += d21
 
+        if m.sex_rng is not None and p1_move in ("C", "D") and p2_move in ("C", "D"):
+            m.sex_coop_record(p1, p2, p1_move, p2_move)            # Moduł 8: tylko pomiar
         r1, r2 = p1_payoff, p2_payoff
         if kin and P.kin_reward_learners:        # preferencja, nie selekcja - nie w teście Hamiltona
             r1, r2 = p1_payoff + P.family_r * p2_payoff, p2_payoff + P.family_r * p1_payoff
@@ -1097,6 +1216,15 @@ class Player:
         self.park_cycles = 0          # cykle w parku
         self.arrival_energy_sum = 0.0 # suma energii przy wejściach
         self.bench_n = [0, 0, 0, 0]   # Moduł 4c: odpoczynki na ławce pustej / z odstępem / tuż obok obcego / pełnej
+        # Moduł 7: grupy i dzieci (bez wpływu na nic przy group_on = false)
+        self.group_id = -1            # numer jednostki (grupy); -1 = sam
+        self.group_lead = None        # członek: lider, z którym idzie
+        self.grp_adults = []          # lider: dorośli członkowie (bez lidera)
+        self.grp_children = []        # lider: dzieci grupy
+        self.group_factor = 1.0       # lider: mnożnik prędkości grupy względem własnej
+        self.rest_who = None          # lider: członek, którego zmęczenie zatrzymało grupę
+        self.unit_type = None         # "single" | "pair" | "group3" | "with_child" (tylko odwiedzający)
+        self.sex = None               # Moduł 8: "F" | "M" (None = moduł wyłączony)
         self.arrivals = 0
         self.trip_start = 0           # przechodzący: cykl początku przejścia
         self.trip_cycles = 0          # suma cykli zakończonych przejść
@@ -1105,6 +1233,12 @@ class Player:
         # Moduł 5: obecność w parku (bez wpływu na nic przy bank_on = false)
         self.in_park = True
         self.visit_no = 0
+        # Moduł 5c (bez wpływu na nic przy visit_mode = pool)
+        self.visit_a = 1.0            # skłonność a_i
+        self.youth = False            # dziecko przychodzące samo
+        self.day_park = 0             # cykle w parku dziś (jednostka: lider albo sam)
+        self.day_walk = 0             # cykle marszu w parku dziś
+        self.done_today = False       # trafił w limit, dziś nie wraca
         self.first_met_visit = {}     # partner -> numer mojej wizyty, w której go poznałem
         # Moduł 6: cel ruchu (bez wpływu na nic przy movement_mode = default)
         self.prev_node = None         # węzeł, z którego agent wyszedł na bieżącą krawędź
@@ -1173,7 +1307,7 @@ class Player:
     def apply_character_params(self):
         P = self.model.p
         self.sensitivity = P.movement_sensitivity
-        self.move_speed = P.player_speed * self.speed_factor   # prędkość profilu przeżywa zmianę charakteru
+        self.move_speed = P.player_speed * self.speed_factor * self.group_factor   # profil i grupa przeżywają zmianę charakteru
         if self.character == "AQLEARN":
             self.social_sensitivity = P.social_sensitivity_aqlearn
             self.social_learning_boost = P.social_learning_boost_aqlearn
@@ -1474,7 +1608,7 @@ class Player:
             hop = self.model.dest_next_hop(self.goal_kind, self.goal, self.current_node)
             if hop is not None and hop in candidates:
                 return hop                 # Moduł 6: najkrótsza droga do celu albo wyjścia
-        if self.model.rest_next_hop is not None and self.energy < self.model.p.rest_threshold:
+        if self.model.rest_next_hop is not None and self.need_energy() < self.model.p.rest_threshold:
             if self.model.bench_hops is not None:     # Moduł 4c: droga do wybranej ławki
                 z = self.model.bench_target(self)
                 if z is not None and self.model.thermal is not None and not self.th_seeking:
@@ -1569,8 +1703,26 @@ class Player:
         m = self.model
         if m.dest_hops is not None and self.goal is not None and m.dest_at_goal(self):
             return True
-        return (m.rest_next_hop is not None and self.energy < m.p.rest_threshold
+        return (m.rest_next_hop is not None and self.need_energy() < m.p.rest_threshold
                 and self.current_node in m.rest_zone_set and m.bench_can_sit(self))
+
+    def need_energy(self):
+        """Moduł 7: energia decydująca o odpoczynku – własna albo najniższa w grupie (lider)."""
+        if not (self.grp_adults or self.grp_children):
+            return self.energy
+        return min([self.energy] + [q.energy for q in self.grp_adults] + [c.energy for c in self.grp_children])
+
+    def decider(self):
+        """Moduł 7: kto wybiera ławkę i ocenia ją cieplnie – najbardziej zmęczony dorosły (w odpoczynku: ten,
+        kto zatrzymał grupę), przy dziecku lider."""
+        if not (self.grp_adults or self.grp_children):
+            return self
+        w = self.rest_who if self.resting else min([self] + self.grp_adults + self.grp_children,
+                                                   key=lambda q: q.energy)
+        return w if isinstance(w, Player) else self
+
+    def group_need(self):
+        return 1 + len(self.grp_adults) + len(self.grp_children)
 
     def reflex_wander(self):
         rng = self.model.rng
@@ -1609,6 +1761,8 @@ class Player:
             nearby = m.players_within(self, P.vision_radius)
             if P.fast_play == "exclude":
                 nearby = [q for q in nearby if q.mode == "walk"]
+            if self.group_id >= 0:          # Moduł 7: towarzysze z grupy to nie spotkanie
+                nearby = [q for q in nearby if q.group_id != self.group_id]
         if not nearby:
             return
         self.enemy = m.rng.choice(nearby)
@@ -1630,24 +1784,47 @@ class Player:
     def reflex_rest(self):
         """Moduł 4: True = agent odpoczywa w tym cyklu (stoi i odzyskuje energię, ale gra z sąsiadami)."""
         P, m = self.model.p, self.model
+        grp = self.grp_adults or self.grp_children
         if self.resting:
             end = P.rest_target if self.rest_end is None else self.rest_end
             self.energy = min(P.rest_target, self.energy + self.rest_recovery_rate())
             self.rest_cycles += 1
-            if self.energy >= end:
+            if grp:                        # Moduł 7: grupa rusza, gdy odpocznie ten, kto ją zatrzymał
+                for q in self.grp_adults + self.grp_children:
+                    q.energy = min(P.rest_target, q.energy + q.rest_recovery_rate())
+                    q.rest_cycles += 1
+                if self.rest_who.energy >= end:
+                    self.resting = False
+                    for q in self.grp_adults + self.grp_children:
+                        q.resting = False
+            elif self.energy >= end:
                 self.resting = False
             return self.resting
-        if (self.energy < P.rest_threshold and self.current_node in m.rest_zone_set
+        if (self.need_energy() < P.rest_threshold and self.current_node in m.rest_zone_set
                 and (self.target_node is None or self._at_target()) and m.bench_can_sit(self)):
+            if grp:
+                self.rest_who = min([self] + self.grp_adults + self.grp_children, key=lambda q: q.energy)
             if m.bench_hops is not None and m.p.bench_choice_on:
-                self.bench_n[m.bench_seat_kind(self)] += 1
+                k = m.bench_seat_kind(self)
+                self.bench_n[k] += 1
+                for q in self.grp_adults:
+                    q.bench_n[k] += 1
             if m.thermal is not None:
-                self.rest_end = m.thermal.rest_end(self, self.current_node)
+                self.rest_end = m.thermal.rest_end(self.decider(), self.current_node)
                 self.th_seeking = False
             self.resting = True
             self.rest_cycles += 1
             self.rest_bouts_n += 1
             m.rest_bouts += 1
+            for q in self.grp_adults:
+                q.resting = True
+                q.rest_cycles += 1
+                q.rest_bouts_n += 1
+                m.rest_bouts += 1
+            for c in self.grp_children:
+                c.resting = True
+                c.rest_cycles += 1
+                c.rest_bouts_n += 1
             return True
         return False
 
@@ -1676,6 +1853,15 @@ class Player:
 
     def step(self):
         P = self.model.p
+        if self.group_lead is not None:   # Moduł 7: członek grupy idzie z liderem, gra z obcymi
+            self.model._group_sync(self.group_lead)
+            if not self.in_park:           # lider wyszedł w tym cyklu
+                return
+            if not P.unlimited_games:
+                self.reflex_height_decay()
+            if P.unlimited_games or self.height == 0:
+                self.reflex_do_you_wanna_play()
+            return
         if self.model.dest_hops is not None and self.reflex_destination():
             if P.unlimited_games or self.height == 0:
                 self.reflex_do_you_wanna_play()
@@ -1698,6 +1884,8 @@ class Player:
                 self.low_energy_cycles += 1
                 if self.energy == 0.0:
                     self.zero_energy_cycles += 1
+            if self.grp_adults or self.grp_children:   # Moduł 7: każdy członek męczy się wg siebie
+                self.model._group_walk_energy(self)
         if P.real_env and not P.well_mixed and (self.target_node is None or self._at_target()):
             self.reflex_choose_target()
         if P.real_env and not P.well_mixed and self.target_node is not None and not self._at_target():
@@ -1713,6 +1901,40 @@ class Player:
 # ---------------------------------------------------------------------------
 # model (global)
 # ---------------------------------------------------------------------------
+
+class Child:
+    """Moduł 7: dziecko w grupie – idzie z liderem, męczy się i odpoczywa, zajmuje miejsce na ławce, nie gra.
+    Nie należy do model.players (nie zmienia puli strategii ani metryk gier)."""
+    frail = False
+    aided = False
+    through = False
+    mode = "walk"
+
+    def __init__(self, model, name):
+        self.model = model
+        self.name = name
+        self.energy = 1.0
+        self.fatigue = 0.0
+        self.speed_factor = 1.0
+        self.resting = False
+        self.in_park = True
+        self.location = (0.0, 0.0)
+        self.current_node = self.target_node = self.prev_node = None
+        self.path = None
+        self.path_pos = 0.0
+        self.group_lead = None
+        self.sex = None               # Moduł 8 (tylko do raportu)
+        self.rest_cycles = self.rest_bouts_n = 0
+        self.low_energy_cycles = self.zero_energy_cycles = self.park_cycles = 0
+        self.arrival_energy_sum = 0.0
+        self.arrivals = 0
+
+    def rest_recovery_rate(self):
+        return self.model.p.rest_recovery
+
+    def profile(self):
+        return "child"
+
 
 class ThermalEnv:
     """Moduł 4b: zegar doby, temperatura i UTCI z pliku godzinowego, słońce przy strefach, cień odcinków.
@@ -1937,6 +2159,20 @@ class Model:
         self.bank_samples = 0
         self.bank_entries = 0
         self.bank_games = self.bank_cross_visit = 0
+        self.group_leads = []         # Moduł 7: liderzy grup (2+ osób)
+        self.children = []            # Moduł 7: dzieci (poza players)
+        self.group_rows = []          # groups_results.csv
+        self.sex_rng = None           # Moduł 8
+        self.sex_coop = {}            # (moja płeć, płeć partnera) -> [liczba C, liczba ruchów]
+        self.sex_rows = []            # sex_results.csv
+        self.group_rng = None
+        self.visit_rng = None         # Moduł 5c
+        self.visit_units = []         # jednostki decydujące (sami i liderzy, bez przechodzących)
+        self.visit_lam0 = {}          # profil -> λ₀ (na cykl)
+        self.visit_target = {}        # profil -> cel kalibracji
+        self.visit_day = 0
+        self.visit_stat = {}          # profil -> liczniki
+        self.visit_rows = []          # visit_results.csv
 
         P = self.p
         if geojson is None and P.network_file:
@@ -2028,6 +2264,12 @@ class Model:
             raise ModelError("movement_mode: default / destinations / schelling, nie %s" % P.movement_mode)
         if P.partner_distance not in ("euclid", "network"):
             raise ModelError("partner_distance: euclid / network, nie %s" % P.partner_distance)
+        if P.group_on:
+            self._setup_groups()
+        if P.sex_on and self.sex_rng is None:
+            self._setup_sex()
+        if P.bank_on and P.visit_mode == "agent":
+            self._setup_visit_agents()
 
     def _check_profile_params(self):
         """Profile wieku (Z1, Z2, Z13) i tryby przechodzących (Z11): walidacja parametrów."""
@@ -2178,6 +2420,8 @@ class Model:
                 mean = P.arrival_dist_mean_aided
             elif p.frail and P.arrival_dist_mean_frail >= 0:
                 mean = P.arrival_dist_mean_frail
+            if p.sex == "F":                                          # Moduł 8
+                mean *= P.arrival_dist_factor_female
             if rng.random() < P.arrival_transit_share:
                 d = P.arrival_transit_dist
             else:
@@ -2514,6 +2758,10 @@ class Model:
             raise ModelError("bank_mean_stay musi być >= 1: %s" % P.bank_mean_stay)
         if P.kin_on:
             raise ModelError("Moduł 5 (bank) nie jest jeszcze łączony z Modułem 3 (kin_on).")
+        if P.visit_mode not in ("pool", "agent"):
+            raise ModelError("visit_mode: pool / agent, nie %s" % P.visit_mode)
+        if P.visit_mode == "agent" and not P.visit_profile_on:
+            raise ModelError("Moduł 5c (visit_mode = agent) wymaga visit_profile_on = true (tabele godzin i miesięcy).")
         self.bank_rng = random.Random(zlib.crc32(("bank-%d" % self.seed).encode()))
         if P.real_env and not P.well_mixed:
             comp = self.network.largest_component() if P.network_cleanup else [v for v in self.network.adj
@@ -2557,6 +2805,300 @@ class Model:
         return (max(0.05, 1.0 - P.visit_cold_slope * max(0.0, 20.0 - ta))
                 * max(0.05, 1.0 - heat * max(0.0, ta - P.visit_heat_t)))
 
+    # --- Moduł 5c: decyzja o wyjściu do parku podejmowana przez agenta ---------------------------
+    VISIT_PROFILES = ("regular", "older", "youth")
+
+    def visit_profile(self, p):
+        return "youth" if p.youth else ("older" if (p.frail or p.aided) else "regular")
+
+    def visit_clock(self, cycle):
+        """(dzień przebiegu, godzina lokalna jako liczba rzeczywista); okno clock_start_hour..clock_end_hour."""
+        P = self.p
+        span = P.clock_end_hour - P.clock_start_hour
+        t = cycle * P.cycle_seconds / 3600.0
+        return int(t // span), P.clock_start_hour + t % span
+
+    def visit_dark(self, t, d):
+        """W-m: D(t) = 1 między wschodem a zachodem, liniowo do d w zmierzchu i świcie cywilnym, d w nocy."""
+        P = self.p
+        m = (P.thermal_month - 1) % 12
+        dw, sr, ss, dk = P.sun_dawn_by_month[m], P.sun_rise_by_month[m], P.sun_set_by_month[m], P.sun_dusk_by_month[m]
+        if sr <= t <= ss:
+            return 1.0
+        if ss < t < dk:
+            return 1.0 - (1.0 - d) * (t - ss) / (dk - ss)
+        if dw < t < sr:
+            return d + (1.0 - d) * (t - dw) / (sr - dw)
+        return d
+
+    def visit_ta(self, h):
+        """(Ta scenariusza, Ta dnia typowego) dla godziny h albo None (bez pliku termicznego)."""
+        th = self.thermal
+        if self.p.visit_weather_on and th is not None and th.rows is not None and h in th.rows and h in th.t_typ:
+            return th.rows[h][0], th.t_typ[h]
+        return None
+
+    def visit_factor(self, prof, t, avail_child=False, d=None):
+        """Część λ wspólna dla profilu (bez λ₀, a_i, płci): H·S·W·G·D w chwili t (godzina lokalna)."""
+        P = self.p
+        h = int(t) % 24
+        hours = {"regular": P.visit_hour_factors, "older": P.visit_hour_factors_older,
+                 "youth": P.visit_hour_factors_youth}[prof]
+        f = P.visit_month_factors[(P.thermal_month - 1) % 12] * hours[h]
+        ta = self.visit_ta(h)
+        if ta is not None:
+            older = prof == "older"
+            f *= self.visit_weather(ta[0], older) / self.visit_weather(ta[1], older)
+        if P.visit_day_type == "workday":
+            g = {"regular": P.visit_avail_workday, "older": P.visit_avail_workday_older,
+                 "youth": P.visit_avail_workday_child}[prof][h]
+            if avail_child:                         # W-g: grupa z dzieckiem: wspólna dostępność (najmniejsza)
+                g = min(g, P.visit_avail_workday_child[h])
+            f *= g
+        if P.dark_visit_on:
+            f *= self.visit_dark(t, P.dark_d if d is None else d)
+        return f
+
+    def visit_mu(self, prof, t):
+        """Intensywność wyjścia na cykl; W-i (S): upał skraca cały pobyt (względem dnia typowego)."""
+        P = self.p
+        mu = 1.0 / (P.bank_mean_stay * (P.visit_stay_factor_older if prof == "older" else 1.0))
+        if P.visit_heat_stay_on:
+            ta = self.visit_ta(int(t) % 24)
+            if ta is not None:
+                k = P.visit_heat_slope_older if prof == "older" else P.visit_heat_slope
+                ws = [max(0.3, 1.0 - k * max(0.0, x - P.visit_heat_t)) for x in ta]
+                mu *= ws[1] / ws[0]
+        return mu
+
+    def _visit_expect(self, prof, lam0, step=40):
+        """Oczekiwany średni udział w parku i liczba wejść na jednostkę w oknie dnia dla λ₀
+        (dP/dt = λ(1 − P) − μP, rozwiązanie dokładne na krokach po step cykli; a_i: kwadratura Gaussa–Hermite'a)."""
+        P = self.p
+        sig = P.visit_propensity_sigma
+        nodes = [(1.0, 1.0)] if sig <= 0 else [
+            (math.exp(sig * math.sqrt(2.0) * x - sig * sig / 2.0), w / math.sqrt(math.pi)) for x, w in _GH9]
+        n = int(math.ceil((P.clock_end_hour - P.clock_start_hour) * 3600.0 / P.cycle_seconds / step))
+        pres = ent = 0.0
+        for a, w in nodes:
+            pr = None
+            sp = se = 0.0
+            for k in range(n):
+                lam = lam0 * a * self._visit_fcache(prof, k * step)
+                mu = self._visit_mucache(prof, k * step)
+                pinf = lam / (lam + mu)
+                if pr is None:
+                    pr = pinf
+                p1 = pinf + (pr - pinf) * math.exp(-(lam + mu) * step)
+                se += lam * step * (1.0 - (pr + p1) / 2.0)
+                sp += (pr + p1) / 2.0
+                pr = p1
+            pres += w * sp / n
+            ent += w * se
+        return pres, ent
+
+    def _visit_fcache(self, prof, cycle):
+        key = (prof, cycle)
+        v = self._vf.get(key)
+        if v is None:
+            v = self._vf[key] = self.visit_factor(prof, self.visit_clock(cycle)[1])
+        return v
+
+    def _visit_mucache(self, prof, cycle):
+        key = (prof, cycle)
+        v = self._vm.get(key)
+        if v is None:
+            v = self._vm[key] = self.visit_mu(prof, self.visit_clock(cycle)[1])
+        return v
+
+    def _setup_visit_agents(self):
+        """W-a..W-s: a_i, dzieci samodzielne, kalibracja λ₀ (bisekcja), obecność na starcie. Osobny generator."""
+        P = self.p
+        if P.visit_calib not in ("share", "rate"):
+            raise ModelError("visit_calib: share / rate, nie %s" % P.visit_calib)
+        if P.visit_day_type not in ("workday", "free"):
+            raise ModelError("visit_day_type: workday / free, nie %s" % P.visit_day_type)
+        for k in ("visit_avail_workday", "visit_avail_workday_older", "visit_avail_workday_child",
+                  "visit_hour_factors_youth"):
+            if len(getattr(P, k)) != 24:
+                raise ModelError("Moduł 5c: %s ma 24 wartości." % k)
+        for k in ("sun_dawn_by_month", "sun_rise_by_month", "sun_set_by_month", "sun_dusk_by_month"):
+            if len(getattr(P, k)) != 12:
+                raise ModelError("Moduł 5c: %s ma 12 wartości." % k)
+        if len(P.visit_cap_walk_min) != 3:
+            raise ModelError("Moduł 5c: visit_cap_walk_min ma 3 wartości (zwykli, frail, aided).")
+        if not (P.visit_propensity_sigma >= 0 and 0.0 <= P.visit_child_alone_share <= 1.0
+                and P.visit_stay_factor_older > 0 and 0.0 <= P.dark_d <= 1.0 and P.visit_sex_factor_female > 0):
+            raise ModelError("Moduł 5c: σ >= 0, visit_child_alone_share i dark_d w [0, 1], "
+                             "visit_stay_factor_older > 0, visit_sex_factor_female > 0.")
+        if not (P.visit_older_share < 0 or 0.0 <= P.visit_older_share < 1.0):
+            raise ModelError("visit_older_share: −1 albo [0, 1): %s" % P.visit_older_share)
+        if P.visit_rate_per_day <= 0 or P.visit_rate_per_day_older <= 0:
+            raise ModelError("visit_rate_per_day(_older) > 0")
+        if P.visit_park and P.visit_park not in VISIT_PARK_OLDER_SHARE:
+            raise ModelError("visit_park: %s albo pusty, nie %s" % (" / ".join(VISIT_PARK_OLDER_SHARE), P.visit_park))
+        if P.visit_share_ref not in ("5b", "share"):
+            raise ModelError("visit_share_ref: 5b / share, nie %s" % P.visit_share_ref)
+        rng = self.visit_rng = random.Random(zlib.crc32(("visit-%d" % self.seed).encode()))
+        units = [p for p in self.players if p.group_lead is None and not p.through]
+        if P.visit_child_alone_share > 0:          # W-g (S): dzieci mogą przychodzić same
+            for p in units:
+                if not (p.frail or p.aided) and not p.grp_adults and not p.grp_children \
+                        and rng.random() < P.visit_child_alone_share:
+                    p.youth = True
+        sig = P.visit_propensity_sigma
+        for p in units:                            # W-d: a_i lognormalny, średnia 1
+            p.visit_a = math.exp(sig * rng.gauss(0.0, 1.0) - sig * sig / 2.0) if sig > 0 else 1.0
+        self.visit_units = units
+        self._vf, self._vm = {}, {}
+        size = {g: 0 for g in self.VISIT_PROFILES}
+        for p in units:
+            size[self.visit_profile(p)] += 1 + len(p.grp_adults)
+        total = sum(size.values())
+        if P.visit_share_ref == "5b":               # średnia s(t) z 5b w oknie dnia (zwykli i dzieci: tabela zwykłych)
+            n = int(math.ceil((P.clock_end_hour - P.clock_start_hour) * 3600.0 / P.cycle_seconds / 40))
+            sg = {g: sum(self.bank_share(k * 40, g == "older") for k in range(n)) / n for g in self.VISIT_PROFILES}
+        else:
+            sg = dict.fromkeys(self.VISIT_PROFILES, P.bank_present_share)
+        s = sum(size[g] * sg[g] for g in self.VISIT_PROFILES) / max(1, total)
+        r = P.visit_older_share if P.visit_older_share >= 0 else VISIT_PARK_OLDER_SHARE.get(P.visit_park, -1.0)
+        for g in self.VISIT_PROFILES:
+            if size[g] == 0:
+                continue
+            if P.visit_calib == "rate":
+                tgt = P.visit_rate_per_day_older if g == "older" else P.visit_rate_per_day
+            elif r < 0 or size["older"] == 0 or size["older"] == total:
+                tgt = sg[g]
+            elif g == "older":
+                tgt = r * s * total / size["older"]
+            else:
+                tgt = (1.0 - r) * s * total / (total - size["older"])
+            self.visit_target[g] = tgt
+            idx = 1 if P.visit_calib == "rate" else 0
+            lo, hi = 1e-12, 1.0
+            if self._visit_expect(g, hi)[idx] < tgt:
+                raise ModelError("Moduł 5c: cel %s = %.3f dla profilu %s nieosiągalny (za mało godzin z wejściami)."
+                                 % (("udział", "wejścia")[idx], tgt, g))
+            for _ in range(60):                    # bisekcja w skali log
+                mid = math.sqrt(lo * hi)
+                if self._visit_expect(g, mid)[idx] < tgt:
+                    lo = mid
+                else:
+                    hi = mid
+            self.visit_lam0[g] = math.sqrt(lo * hi)
+            self.visit_stat[g] = {"persons": size[g], "units": 0, "present": 0, "samples": 0, "entries": 0,
+                                  "cap_walk": 0, "cap_stay": 0, "capped": set(), "visit_cycles": 0, "visits0": 0,
+                                  "hour_present": [0] * 24, "hour_samples": [0] * 24}
+        for p in units:                            # obecność na starcie: P_i(0) = λ_i/(λ_i + μ)
+            g = self.visit_profile(p)
+            self.visit_stat[g]["units"] += 1
+            lam = self._visit_lambda(p, g, 0)
+            mu = self._visit_mucache(g, 0)
+            if rng.random() < lam / (lam + mu):
+                if not p.in_park:
+                    p.in_park = True
+                    for q in p.grp_adults:
+                        q.in_park = True
+                    for c in p.grp_children:
+                        c.in_park = True
+                p.visit_no = max(1, p.visit_no)
+                self.visit_stat[g]["visits0"] += 1
+                for q in p.grp_adults:
+                    q.visit_no = p.visit_no
+            elif p.in_park:
+                self._bank_leave(p)
+
+    def _visit_lambda(self, p, g, cycle):
+        P = self.p
+        if p.grp_children or (P.sex_on and P.dark_visit_on and (P.dark_d_female >= 0 or P.dark_d_male >= 0)):
+            d = None
+            if P.sex_on and p.sex is not None:
+                dd = P.dark_d_female if p.sex == "F" else P.dark_d_male
+                d = dd if dd >= 0 else None
+            f = self.visit_factor(g, self.visit_clock(cycle)[1], avail_child=bool(p.grp_children), d=d)
+        else:
+            f = self._visit_fcache(g, cycle)
+        lam = self.visit_lam0[g] * p.visit_a * f
+        if P.sex_on and p.sex == "F":
+            lam *= P.visit_sex_factor_female
+        return lam
+
+    def _reflex_visit_agents(self):
+        """Moduł 5c: w domu wejście z p = 1 − exp(−λ_i(t)); w parku wyjście z p = 1 − exp(−μ(t)) albo po limicie
+        dnia (W-s); z Modułem 6 koniec wizyty = marsz do wyjścia."""
+        P, rng = self.p, self.visit_rng
+        day, t = self.visit_clock(self.cycle)
+        if day != self.visit_day:                  # nowy dzień (przebiegi wielodniowe, W-e): limity od zera
+            self.visit_day = day
+            for p in self.visit_units:
+                p.day_park = p.day_walk = 0
+                p.done_today = False
+        h = int(t) % 24
+        cs = P.cycle_seconds / 60.0
+        cap_stay = P.visit_cap_stay_min / cs
+        for p in self.visit_units:
+            g = self.visit_profile(p)
+            st = self.visit_stat[g]
+            if p.in_park:
+                if self.dest_hops is not None and p.wants_exit:
+                    continue
+                p.day_park += 1
+                if not p.resting:
+                    p.day_walk += 1
+                st["visit_cycles"] += 1
+                leave = False
+                if P.visit_cap_on:
+                    cw = P.visit_cap_walk_min[2 if p.aided else (1 if p.frail else 0)] / cs
+                    if p.day_walk > cw:
+                        st["cap_walk"] += 1
+                        leave = True
+                    elif p.day_park > cap_stay:
+                        st["cap_stay"] += 1
+                        leave = True
+                    if leave:
+                        p.done_today = True
+                        st["capped"].add(p.idx)
+                if not leave:
+                    leave = rng.random() < 1.0 - math.exp(-self._visit_mucache(g, self.cycle))
+                if leave:
+                    if self.dest_hops is not None:
+                        p.wants_exit, p.dwell_left, p.exit_start = True, 0, self.cycle
+                        p.goal, p.goal_kind = "exit", "exit"
+                    else:
+                        self._bank_leave(p)
+            elif not p.done_today:
+                if rng.random() < 1.0 - math.exp(-self._visit_lambda(p, g, self.cycle)):
+                    self._bank_enter(p)
+                    st["entries"] += 1
+        cnt = dict.fromkeys(self.visit_stat, 0)
+        for p in self.visit_units:
+            if p.in_park:
+                cnt[self.visit_profile(p)] += 1 + len(p.grp_adults)
+        for g, st in self.visit_stat.items():
+            st["present"] += cnt[g]
+            st["samples"] += 1
+            st["hour_present"][h] += cnt[g]
+            st["hour_samples"][h] += 1
+
+    def _reflex_export_visit(self):
+        """visit_results.csv: wiersz = profil (regular / older / youth) × przebieg."""
+        P = self.p
+        for g in self.VISIT_PROFILES:
+            st = self.visit_stat.get(g)
+            if st is None:
+                continue
+            n, smp = max(1, st["persons"]), max(1, st["samples"])
+            hp = "/".join("%.4f" % (st["hour_present"][h] / (n * st["hour_samples"][h])) if st["hour_samples"][h]
+                          else "n/a" for h in range(24))
+            self.visit_rows.append([P.variant_name, self.seed, g, st["persons"], st["units"], P.visit_calib,
+                                    self.visit_target[g], self.visit_lam0[g] * 3600.0 / P.cycle_seconds,
+                                    st["present"] / (n * smp), st["entries"] / max(1, st["units"]),
+                                    st["visit_cycles"] * P.cycle_seconds / 60.0 / max(1, st["entries"] + st["visits0"]),
+                                    st["cap_walk"], st["cap_stay"], len(st["capped"]) / max(1, st["units"]), hp,
+                                    P.visit_propensity_sigma, P.visit_day_type, P.visit_older_share,
+                                    P.visit_child_alone_share, P.visit_heat_stay_on, P.dark_visit_on, P.dark_d,
+                                    P.visit_cap_on, P.thermal_month, P.thermal_scenario])
+
     def _bank_leave(self, p):
         p.in_park = False
         p.resting = False
@@ -2564,6 +3106,11 @@ class Model:
         p.target_node = None
         p.path = None
         p.path_pos = 0.0
+        if p.grp_adults or p.grp_children:       # Moduł 7: grupa wychodzi razem
+            for q in p.grp_adults:
+                self._bank_leave(q)
+            for c in p.grp_children:
+                c.in_park, c.resting = False, False
 
     def _bank_enter(self, p):
         P = self.p
@@ -2578,11 +3125,25 @@ class Model:
             p.location = self.network.vertices[v]
         if self.rest_next_hop is not None:       # po powrocie z domu wypoczęty (Z13: albo zmęczony drogą)
             p.energy = self.arrival_energy(p, self.bank_rng)
+        if p.grp_adults or p.grp_children:       # Moduł 7: grupa wchodzi razem, energia każdego osobno
+            for q in p.grp_adults:
+                q.visit_no += 1
+                self.bank_entries += 1
+            for q in p.grp_adults + p.grp_children:
+                q.in_park = True
+                if self.rest_next_hop is not None:
+                    q.energy = self.arrival_energy(q, self.group_rng)
+            self._group_sync(p)
 
     def _reflex_visitor_bank(self):
         """Moduł 5: w parku odejście z p = 1/stay; w banku powrót z p dobranym tak, by w stanie
         ustalonym w parku był udział bank_present_share puli."""
         P, rng = self.p, self.bank_rng
+        if P.visit_mode == "agent":
+            self._reflex_visit_agents()
+            self.bank_present_sum += sum(p.in_park for p in self.players)
+            self.bank_samples += 1
+            return
         q_leave = 1.0 / P.bank_mean_stay
 
         def q_ret(s):
@@ -2596,6 +3157,8 @@ class Model:
             s_old = self.bank_share(self.cycle, True)
             sq[True] = (s_old, q_ret(s_old))
         for p in self.players:
+            if p.group_lead is not None:                # Moduł 7: członek grupy idzie za liderem
+                continue
             s, q_return = sq[P.visit_profile_on and (p.frail or p.aided)]
             if p.in_park:
                 if self.dest_hops is not None:          # Moduł 6: koniec wizyty = marsz do wyjścia
@@ -2662,9 +3225,13 @@ class Model:
     def bench_occupancy(self, me):
         """Strefa -> liczba odpoczywających w parku (bez me)."""
         occ = {}
+        gid = me.group_id if me is not None else -1
         for q in self.players:
-            if q.resting and q.in_park and q is not me:
+            if q.resting and q.in_park and q is not me and (gid < 0 or q.group_id != gid):
                 occ[q.current_node] = occ.get(q.current_node, 0) + 1
+        for c in self.children:                  # Moduł 7: dzieci też zajmują miejsca
+            if c.resting and c.in_park and c.group_lead is not me:
+                occ[c.current_node] = occ.get(c.current_node, 0) + 1
         return occ
 
     def bench_target(self, p):
@@ -2672,9 +3239,11 @@ class Model:
         tylko z wolnym miejscem; remis -> wcześniejsza na liście stref. None = wszystkie pełne."""
         P, v = self.p, p.current_node
         occ = self.bench_occupancy(p) if P.bench_choice_on else {}
-        detour = P.bench_empty_detour_aided_m if p.aided else P.bench_empty_detour_m
+        dec = p.decider()                    # Moduł 7: zmęczony członek grupy (bez grup: p)
+        need = p.group_need()                # Moduł 7: miejsca potrzebne jednostce (bez grup: 1)
+        detour = P.bench_empty_detour_aided_m if dec.aided else P.bench_empty_detour_m
         th = self.thermal if P.bench_thermal_w > 0 else None     # Moduł 4b (T1): dopasowanie cieplne
-        th_det = th.detour_m(p) * P.bench_thermal_w if th is not None else 0.0
+        th_det = th.detour_m(dec) * P.bench_thermal_w if th is not None else 0.0
         best, best_cost = None, 0.0
         for z in self.rest_zones:
             d = self.bench_dist[z].get(v)
@@ -2683,14 +3252,14 @@ class Model:
             cost = d
             if P.bench_choice_on:
                 o, c = occ.get(z, 0), self.bench_cap[z]
-                if o >= c:
+                if o > 0 and o + need > c:   # za mało wolnych miejsc (pusta ławka zawsze; nadmiar grupy stoi)
                     continue
                 if o == 0:
                     cost -= detour
-                if o >= (c + 1) // 2:        # miejsca z odstępem (końce, co drugie) zajęte
+                elif o + need > (c + 1) // 2:   # miejsca z odstępem (końce, co drugie) zajęte
                     cost += P.bench_adjacent_penalty_m
             if th is not None:
-                cost -= th_det * th.match(p, z)
+                cost -= th_det * th.match(dec, z)
             if best is None or cost < best_cost:
                 best, best_cost = z, cost
         return best
@@ -2707,7 +3276,8 @@ class Model:
         """0 = pusta ławka, 1 = miejsce z odstępem, 2 = tuż obok obcego, 3 = ławka pełna (ponad pojemność)."""
         z = p.current_node
         o, c = self.bench_occupancy(p).get(z, 0), self.bench_cap[z]
-        return 0 if o == 0 else (1 if o < (c + 1) // 2 else (2 if o < c else 3))
+        n = p.group_need()
+        return 0 if o == 0 else (1 if o + n <= (c + 1) // 2 else (2 if o + n <= c else 3))
 
     def _reflex_export_bench(self):
         """bench_results.csv: wiersz = profil wieku; udziały odpoczynków wg zajętości ławki."""
@@ -2758,6 +3328,236 @@ class Model:
                     if self.rng.random() < P.kin_spatial_clustering:
                         p.current_node = anchor
                         p.location = self.network.vertices[anchor]
+
+    # --- Moduł 7: grupy i dzieci --------------------------------------------
+    def _group_shares(self):
+        try:
+            sh = [float(x) for x in str(self.p.group_size_shares).replace(";", ",").split(",") if x.strip()]
+        except ValueError:
+            raise ModelError("group_size_shares: liczby oddzielone przecinkami, nie %s" % self.p.group_size_shares)
+        if not sh or any(x < 0 for x in sh) or sum(sh) <= 0:
+            raise ModelError("group_size_shares: nieujemne udziały o dodatniej sumie: %s" % self.p.group_size_shares)
+        t = sum(sh)
+        return [x / t for x in sh]
+
+    def _setup_groups(self):
+        """Podział odwiedzających (bez przechodzących) na jednostki wg group_size_shares; w grupie 2+
+        z p = child_share 1 (para) albo 1–2 (grupa 3+) miejsca zajmują dzieci dodane ponad compat_N.
+        Osobny generator (seed przebiegu): reszta modelu losuje to samo co bez modułu."""
+        P = self.p
+        if not P.real_env or P.well_mixed:
+            self.warnings.append("Moduł 7 (grupy i dzieci) działa tylko na sieci - pominięty.")
+            return
+        if P.kin_on:
+            raise ModelError("Moduł 7 (grupy) nie jest łączony z Modułem 3 (kin_on).")
+        if not (0.0 <= P.child_share <= 1.0) or P.group_speed_penalty < 0:
+            raise ModelError("child_share w [0, 1], group_speed_penalty >= 0: %s, %s"
+                             % (P.child_share, P.group_speed_penalty))
+        if not (P.speed_factor_child > 0 and P.fatigue_factor_child >= 0):
+            raise ModelError("speed_factor_child > 0, fatigue_factor_child >= 0")
+        shares = self._group_shares()
+        rng = self.group_rng = random.Random(zlib.crc32(("group-%d" % self.seed).encode()))
+        pool = [p for p in self.players if not p.through]
+        rng.shuffle(pool)
+        i = 0
+        while i < len(pool):
+            u, k, acc = rng.random(), len(shares), 0.0
+            for j, x in enumerate(shares):
+                acc += x
+                if u < acc:
+                    k = j + 1
+                    break
+            nchild = 0
+            if k >= 2 and rng.random() < P.child_share:
+                nchild = 1 if k == 2 else rng.randint(1, 2)
+            adults = pool[i:i + k - nchild]
+            i += k - nchild
+            if len(adults) + nchild < 2:
+                adults[0].unit_type = "single"
+                continue
+            lead = adults[0]
+            gid = len(self.group_leads)
+            self.group_leads.append(lead)
+            lead.group_id = gid
+            lead.grp_adults = adults[1:]
+            lead.unit_type = "with_child" if nchild else ("pair" if len(adults) == 2 else "group3")
+            for q in lead.grp_adults:
+                q.group_id, q.group_lead, q.unit_type = gid, lead, lead.unit_type
+                q.in_park, q.visit_no = lead.in_park, lead.visit_no
+            for _ in range(nchild):
+                c = Child(self, "child%d" % len(self.children))
+                c.group_lead = lead
+                c.in_park = lead.in_park
+                c.speed_factor = P.speed_factor_child
+                if self.rest_next_hop is not None:
+                    c.fatigue = max(0.005, rng.gauss(P.fatigue_regular_mean, P.fatigue_regular_sd)) / 100.0 \
+                        * P.fatigue_factor_child
+                    c.energy = self.arrival_energy(c, rng)
+                self.children.append(c)
+                lead.grp_children.append(c)
+        if P.sex_on:
+            self._setup_sex()                                     # Moduł 8: przed prędkością grupy
+        for lead in self.group_leads:
+            adults = [lead] + lead.grp_adults
+            n = len(adults) + len(lead.grp_children)
+            slow = min([q.speed_factor for q in adults] + [c.speed_factor for c in lead.grp_children])
+            lead.group_factor = slow / lead.speed_factor * max(0.05, 1.0 - P.group_speed_penalty * (n - 1))
+            lead.move_speed = P.player_speed * lead.speed_factor * lead.group_factor
+            self._group_sync(lead)
+
+    def _setup_sex(self):
+        """Moduł 8: płeć z osobnego generatora. Starsi (frail, aided) wg female_share_older; z Modułem 7
+        osoby same wg female_share_alone, dorośli w grupach z dzieckiem wg female_share_with_child,
+        reszta tak, by udział wśród młodszych dorosłych wynosił female_share. Kobiety: prędkość ×
+        speed_factor_female(_older) (tylko pieszo), zmęczenie × fatigue_factor_female, droga × arrival_dist_factor_female."""
+        P = self.p
+        for k in ("female_share", "female_share_older", "female_share_alone", "female_share_with_child"):
+            if not 0.0 <= getattr(P, k) <= 1.0:
+                raise ModelError("%s w [0, 1]: %s" % (k, getattr(P, k)))
+        for k in ("speed_factor_female", "speed_factor_female_older"):
+            if getattr(P, k) <= 0:
+                raise ModelError("%s > 0: %s" % (k, getattr(P, k)))
+        if P.fatigue_factor_female < 0 or P.arrival_dist_factor_female < 0:
+            raise ModelError("fatigue_factor_female i arrival_dist_factor_female >= 0")
+        rng = self.sex_rng = random.Random(zlib.crc32(("sex-%d" % self.seed).encode()))
+        older = [p for p in self.players if p.frail or p.aided]
+        young = [p for p in self.players if not (p.frail or p.aided)]
+        share = {p: P.female_share for p in young}
+        if self.group_rng is not None:                            # Moduł 7: skład wg typu jednostki
+            alone = [p for p in young if p.unit_type == "single"]
+            kid = [p for p in young if p.unit_type == "with_child"]
+            rest = [p for p in young if p.unit_type not in ("single", "with_child")]
+            for p in alone:
+                share[p] = P.female_share_alone
+            for p in kid:
+                share[p] = P.female_share_with_child
+            if rest:
+                r = (P.female_share * len(young) - P.female_share_alone * len(alone)
+                     - P.female_share_with_child * len(kid)) / len(rest)
+                r = min(1.0, max(0.0, r))
+                if not (0.0 < r < 1.0) and len(young) > 0:
+                    self.warnings.append("Moduł 8: udział kobiet w pozostałych grupach obcięty do %.2f." % r)
+                for p in rest:
+                    share[p] = r
+        for p in self.players:                                    # jedno losowanie na gracza, w kolejności
+            u = rng.random()
+            p.sex = "F" if u < (P.female_share_older if (p.frail or p.aided) else share[p]) else "M"
+        for c in self.children:
+            c.sex = "F" if rng.random() < 0.5 else "M"
+        for p in self.players:
+            if p.sex != "F":
+                continue
+            if p.mode == "walk":
+                p.speed_factor *= P.speed_factor_female_older if (p.frail or p.aided) else P.speed_factor_female
+                p.move_speed = P.player_speed * p.speed_factor
+            if self.rest_next_hop is not None and (P.fatigue_factor_female != 1.0
+                                                   or P.arrival_dist_factor_female != 1.0):
+                p.fatigue *= P.fatigue_factor_female
+                if p.arrivals:                                    # energia startowa z nowym zmęczeniem i drogą
+                    p.arrival_energy_sum -= p.energy
+                    p.arrivals -= 1
+                    p.energy = self.arrival_energy(p, rng)
+
+    def sex_coop_record(self, p1, p2, m1, m2):
+        """Moduł 8 (P-h): udział C wg płci gracza i partnera (bez wpływu na strategie)."""
+        for a, b, mv in ((p1, p2, m1), (p2, p1, m2)):
+            v = self.sex_coop.setdefault((a.sex, b.sex), [0, 0])
+            v[0] += mv == "C"
+            v[1] += 1
+
+    def _reflex_export_sex(self):
+        """sex_results.csv: wiersz = płeć × profil (regular / frail / aided / child)."""
+        P = self.p
+        groups = []
+        for sx in ("F", "M"):
+            for prof in ("regular", "frail", "aided"):
+                ps = [p for p in self.players if p.sex == sx and
+                      (p.aided if prof == "aided" else (p.frail if prof == "frail" else not (p.frail or p.aided)))]
+                groups.append((sx, prof, ps))
+            groups.append((sx, "child", [c for c in self.children if c.sex == sx]))
+        for sx, prof, ps in groups:
+            n = len(ps)
+            if n == 0:
+                continue
+            pc = max(1, sum(p.park_cycles for p in ps))
+            pl = [p for p in ps if isinstance(p, Player)]
+            games = sum(sum(p.met_count.values()) for p in pl)
+            same = self.sex_coop.get((sx, sx), [0, 0])
+            other = self.sex_coop.get((sx, "M" if sx == "F" else "F"), [0, 0])
+            units = [p for p in pl if p.unit_type is not None]
+            self.sex_rows.append([P.variant_name, self.seed, sx, prof, n,
+                                  sum(p.speed_factor for p in ps) / n,
+                                  sum(p.rest_bouts_n for p in ps) / n,
+                                  sum(p.rest_cycles for p in ps) / pc,
+                                  sum(p.low_energy_cycles for p in ps) / pc,
+                                  games / len(pl) if pl else "n/a",
+                                  (same[0] / same[1] if same[1] else "n/a") if prof != "child" else "n/a",
+                                  (other[0] / other[1] if other[1] else "n/a") if prof != "child" else "n/a",
+                                  (sum(1 for p in units if p.unit_type == "single") / len(units)) if units else "n/a",
+                                  P.female_share, P.female_share_older, P.speed_factor_female,
+                                  P.speed_factor_female_older, P.fatigue_factor_female, P.arrival_dist_factor_female,
+                                  P.female_share_alone, P.female_share_with_child])
+
+    def _group_sync(self, lead):
+        """Członkowie i dzieci w tym samym miejscu sieci co lider (bez szyku: odstęp 0,5–0,8 m << vision_radius)."""
+        for q in lead.grp_adults:
+            q.in_park = lead.in_park
+            q.current_node, q.prev_node, q.target_node = lead.current_node, lead.prev_node, lead.target_node
+            q.path, q.path_pos = lead.path, lead.path_pos
+            q.resting = lead.resting and lead.in_park
+            if q._loc != lead._loc:
+                q.location = lead._loc
+        for c in lead.grp_children:
+            c.in_park = lead.in_park
+            c.current_node, c.prev_node, c.target_node = lead.current_node, lead.prev_node, lead.target_node
+            c.resting = lead.resting and lead.in_park
+            c.location = lead._loc
+
+    def _group_walk_energy(self, lead):
+        """Marsz grupy: każdy członek traci energię wg własnego zmęczenia (T3: i własnego k upału)."""
+        P, th = self.p, self.thermal
+        for q in lead.grp_adults + lead.grp_children:
+            q.current_node, q.target_node = lead.current_node, lead.target_node
+            hf = th.heat_factor(q) if th is not None else 1.0
+            if th is not None and isinstance(q, Player):
+                q.th_walk_cycles += 1
+                q.th_heat_sum += hf
+            q.energy = max(0.0, q.energy - q.fatigue * lead.move_speed * hf)
+            if q.energy < P.rest_threshold:
+                q.low_energy_cycles += 1
+                if q.energy == 0.0:
+                    q.zero_energy_cycles += 1
+
+    def _reflex_export_groups(self):
+        """groups_results.csv: wiersz = typ jednostki (sam / para / grupa 3+ / z dzieckiem) i dzieci."""
+        P = self.p
+        rows = [(t, [p for p in self.players if p.unit_type == t]) for t in ("single", "pair", "group3", "with_child")]
+        rows.append(("child", self.children))
+        for t, ps in rows:
+            n = len(ps)
+            if n == 0:
+                continue
+            adults = [p for p in ps if isinstance(p, Player)]
+            units = sum(1 for p in adults if p.group_lead is None)
+            kids = sum(len(p.grp_children) for p in adults if p.group_lead is None) if t != "child" else n
+            pc = max(1, sum(p.park_cycles for p in ps))
+            games = sum(sum(p.met_count.values()) for p in adults)
+            rep = sum(sum(v - 1 for v in p.met_count.values()) for p in adults)
+            bn = [sum(p.bench_n[i] for p in adults) for i in range(4)]
+            b = sum(bn)
+            leads = [p for p in adults if p.group_lead is None]
+            self.group_rows.append([P.variant_name, self.seed, t, units if t != "child" else "n/a", n, kids,
+                                    (sum(p.move_speed for p in leads) / len(leads) / P.player_speed
+                                     if leads else "n/a"),
+                                    sum(p.rest_bouts_n for p in ps) / n,
+                                    sum(p.rest_cycles for p in ps) / pc,
+                                    sum(p.low_energy_cycles for p in ps) / pc,
+                                    sum(p.zero_energy_cycles for p in ps) / pc,
+                                    (bn[1] + bn[2] + bn[3]) / b if b else "n/a",
+                                    games / len(adults) if adults else "n/a",
+                                    rep / games if games else "n/a",
+                                    str(P.group_size_shares).replace(",", "/"), P.group_speed_penalty, P.child_share,
+                                    P.speed_factor_child, P.fatigue_factor_child])
 
     def payoff_of(self, my_move, opp_move):
         P = self.p
@@ -3269,6 +4069,12 @@ class Model:
             self._reflex_export_bench()
         if P.thermal_export and self.thermal is not None and self.cycle == P.end_cycle:
             self._reflex_export_thermal()
+        if P.group_export and self.group_rng is not None and self.cycle == P.end_cycle:
+            self._reflex_export_groups()
+        if P.sex_export and self.sex_rng is not None and self.cycle == P.end_cycle:
+            self._reflex_export_sex()
+        if P.visit_export and self.visit_rng is not None and self.cycle == P.end_cycle:
+            self._reflex_export_visit()
         if P.regression_export and self.cycle == P.regression_cycle:
             self._reflex_fingerprint()
         if P.perf_log and self.cycle % P.perf_interval == 0:
@@ -3285,7 +4091,12 @@ class Model:
         for pl in list(self.players):
             if pl.in_park:
                 pl.park_cycles += 1
+                for c in pl.grp_children:          # Moduł 7: dzieci w parku razem z liderem
+                    c.park_cycles += 1
                 pl.step()
+        if self.group_leads:                     # Moduł 7: członkowie na końcu cyklu tam, gdzie lider
+            for lead in self.group_leads:
+                self._group_sync(lead)
         self.cycle += 1
 
     def run(self, n):
@@ -3400,7 +4211,25 @@ THERMAL_HEADER = ["variant_name", "seed", "group", "n_agents", "rest_bouts_per_a
                   "utci_heat_threshold", "k_heat_regular", "k_heat_frail", "k_heat_aided", "path_shade_default",
                   "zones_with_sun_data", "edges_with_shade_data"]
 
+SEX_HEADER = ["variant_name", "seed", "sex", "profile", "n_agents", "mean_speed_factor", "rest_bouts_per_agent",
+              "rest_cycle_share", "low_energy_share", "games_per_agent", "coop_with_same_sex", "coop_with_other_sex",
+              "share_alone", "female_share", "female_share_older", "speed_factor_female", "speed_factor_female_older",
+              "fatigue_factor_female", "arrival_dist_factor_female", "female_share_alone", "female_share_with_child"]
+VISIT_HEADER = ["variant_name", "seed", "profile", "n_persons", "n_units", "visit_calib", "calib_target",
+                "lambda0_per_hour", "present_share_realised", "entries_per_unit", "mean_visit_min", "cap_walk_hits",
+                "cap_stay_hits", "share_units_capped", "present_share_by_hour", "visit_propensity_sigma",
+                "visit_day_type", "visit_older_share", "visit_child_alone_share", "visit_heat_stay_on",
+                "dark_visit_on", "dark_d", "visit_cap_on", "thermal_month", "thermal_scenario"]
+GROUP_HEADER = ["variant_name", "seed", "unit_type", "n_units", "n_persons", "n_children",
+                "mean_unit_speed_factor", "rest_bouts_per_person", "rest_cycle_share", "low_energy_share",
+                "zero_energy_share", "share_rests_with_strangers", "games_per_adult", "repeat_game_share",
+                "group_size_shares", "group_speed_penalty", "child_share", "speed_factor_child",
+                "fatigue_factor_child"]
+
 CSV_HEADERS = {
+    "groups_results.csv": GROUP_HEADER,
+    "sex_results.csv": SEX_HEADER,
+    "visit_results.csv": VISIT_HEADER,
     "thermal_results.csv": THERMAL_HEADER,
     "profiles_results.csv": PROFILE_HEADER,
     "bench_results.csv": BENCH_HEADER,
@@ -3649,6 +4478,9 @@ class BatchRun:
         self.compat_rows, self.encounter_rows, self.family_rows, self.profile_rows = [], [], [], []
         self.bench_rows = []
         self.thermal_rows = []
+        self.group_rows = []
+        self.sex_rows = []
+        self.visit_rows = []
         self.done = 0
         self.current = None
 
@@ -3686,6 +4518,9 @@ class BatchRun:
                 self.profile_rows += m.profile_rows
                 self.bench_rows += m.bench_rows
                 self.thermal_rows += m.thermal_rows
+                self.group_rows += m.group_rows
+                self.sex_rows += m.sex_rows
+                self.visit_rows += m.visit_rows
                 self.done += 1
                 self.current = None
         return self.done >= len(self.jobs)
@@ -3701,7 +4536,9 @@ BATCH_OUTPUTS = [("ablation_results.csv", "ablation_rows"), ("regression_fingerp
                  ("perf.csv", "perf_rows"), ("character_timeseries.csv", "timeseries_rows"),
                  ("compat_results.csv", "compat_rows"), ("encounter_cells.csv", "encounter_rows"),
                  ("family_timeseries.csv", "family_rows"), ("profiles_results.csv", "profile_rows"),
-                 ("bench_results.csv", "bench_rows"), ("thermal_results.csv", "thermal_rows")]
+                 ("bench_results.csv", "bench_rows"), ("thermal_results.csv", "thermal_rows"),
+                 ("groups_results.csv", "group_rows"), ("sex_results.csv", "sex_rows"),
+                 ("visit_results.csv", "visit_rows")]
 
 
 def batch_outputs(b):
@@ -5415,6 +6252,287 @@ def t_visit_profile_presence_tracks_target():
     for _ in range(400):
         m.step(); late.append(sum(p.in_park for p in m.players))
     assert sum(late) / len(late) > 3 * sum(early[100:]) / len(early[100:]), (sum(early), sum(late))
+# --- Moduł 7: grupy i dzieci ---------------------------------------------------------
+def t_group_off_is_inert():
+    m = _rest_model(compat_N=60)
+    assert m.group_rng is None and m.group_leads == [] and m.children == []
+    assert all(p.group_id == -1 and p.group_factor == 1.0 for p in m.players)
+
+
+def t_group_partition_and_children():
+    m = _rest_model(compat_N=300, group_on=True, frail_share=0.2)
+    n_units = {t: sum(p.unit_type == t for p in m.players) for t in ("single", "pair", "group3", "with_child")}
+    assert all(v > 0 for v in n_units.values()), n_units
+    assert len(m.players) == 300                       # dzieci ponad compat_N
+    assert m.children and all(c.group_lead in m.group_leads for c in m.children)
+    for lead in m.group_leads:
+        n = 1 + len(lead.grp_adults) + len(lead.grp_children)
+        assert 2 <= n <= 5 and lead.group_lead is None
+        assert all(q.group_lead is lead and q.group_id == lead.group_id for q in lead.grp_adults)
+        if lead.unit_type == "with_child":
+            assert lead.grp_children and len(lead.grp_children) <= (1 if n == 2 else 2)
+        slow = min([lead.speed_factor] + [q.speed_factor for q in lead.grp_adults]
+                   + [m.p.speed_factor_child] * len(lead.grp_children))
+        assert abs(lead.move_speed - m.p.player_speed * slow * (1 - m.p.group_speed_penalty * (n - 1))) < 1e-9
+    singles = sum(p.unit_type == "single" for p in m.players)
+    units = singles + len(m.group_leads)
+    assert 0.2 < singles / units < 0.5                 # udział jednostek 1-osobowych ok. 0,34
+
+
+def t_group_moves_together_no_internal_games():
+    m = _rest_model(compat_N=150, group_on=True, frail_share=0.3, bench_choice_on=True, rest_recovery=0.004,
+                    group_export=True, end_cycle=800)
+    internal = []
+    orig = m.create_game
+
+    def spy(p1, p2, key, loc=None):
+        if p1.group_id >= 0 and p1.group_id == p2.group_id:
+            internal.append(key)
+        return orig(p1, p2, key, loc)
+    m.create_game = spy
+    rested = 0
+    for _ in range(801):
+        m.step()
+        for lead in m.group_leads:
+            for q in lead.grp_adults + lead.grp_children:
+                assert q.location == lead.location and q.resting == lead.resting
+            rested += lead.resting
+    assert not internal and rested > 0 and m.nb_game > 0
+    assert all(c.rest_cycles == c.group_lead.rest_cycles for c in m.children)   # dziecko odpoczywa z grupą
+    assert m.group_rows and all(len(r) == len(GROUP_HEADER) for r in m.group_rows)
+    assert {r[2] for r in m.group_rows} >= {"single", "pair", "child"}
+
+
+def t_group_bench_needs_seats():
+    m = _rest_model(compat_N=40, group_on=True, group_size_shares="0,1", child_share=0.0, bench_choice_on=True,
+                    bench_seats=3)
+    lead = m.group_leads[0]
+    z = m.rest_zones
+    lead.current_node = z[0]
+    other = next(p for p in m.players if p.group_id not in (-1, lead.group_id) and p.group_lead is None)
+    other.resting, other.in_park, other.current_node = True, True, z[0]
+    for q in other.grp_adults:
+        q.resting, q.in_park, q.current_node = True, True, z[0]
+    assert m.bench_occupancy(lead).get(z[0]) == 2
+    assert m.bench_target(lead) != z[0]                # 2 zajęte + para > 3 miejsca
+    assert m.bench_occupancy(other).get(z[0]) is None  # własna grupa się nie liczy
+
+
+def t_group_rest_by_tired_member():
+    m = _rest_model(compat_N=40, group_on=True, group_size_shares="0,1", child_share=1.0)
+    lead = m.group_leads[0]
+    c = lead.grp_children[0]
+    lead.energy, c.energy = 0.9, m.p.rest_threshold / 2
+    assert lead.need_energy() == c.energy and lead.decider() is lead
+    lead.current_node, lead.target_node, lead.path = m.rest_zones[0], None, None
+    assert lead.reflex_rest() and lead.rest_who is c and c.resting
+    while lead.reflex_rest():
+        pass
+    assert c.energy >= m.p.rest_target - 1e-12
+
+
+def t_group_kin_blocked():
+    try:
+        _rest_model(compat_N=20, group_on=True, kin_on=True, evolution_on=True)
+    except ModelError:
+        return
+    raise AssertionError("group_on + kin_on powinno być zablokowane")
+
+
+
+def t_sex_off_is_inert():
+    m = _rest_model(compat_N=60, group_on=True)
+    assert m.sex_rng is None and all(p.sex is None for p in m.players) and all(c.sex is None for c in m.children)
+    m.run(30)
+    assert m.sex_coop == {} and m.sex_rows == []
+
+
+def t_sex_shares_and_speed():
+    m = _rest_model(compat_N=1500, sex_on=True, frail_share=0.2, aided_share=0.1, female_share_older=0.4,
+                    sex_export=True, end_cycle=40)
+    young = [p for p in m.players if not (p.frail or p.aided)]
+    old = [p for p in m.players if p.frail or p.aided]
+    fy = sum(p.sex == "F" for p in young) / len(young)
+    fo = sum(p.sex == "F" for p in old) / len(old)
+    assert abs(fy - 0.5) < 0.05 and abs(fo - 0.4) < 0.07, (fy, fo)
+    P = m.p
+    for p in m.players:
+        base = P.speed_factor_aided if p.aided else (P.speed_factor_frail if p.frail else 1.0)
+        f = (P.speed_factor_female_older if (p.frail or p.aided) else P.speed_factor_female) if p.sex == "F" else 1.0
+        assert abs(p.speed_factor - base * f) < 1e-12 and abs(p.move_speed - P.player_speed * p.speed_factor) < 1e-12
+    m.run(41)
+    assert m.sex_rows and all(len(r) == len(SEX_HEADER) for r in m.sex_rows)
+    assert {r[2] for r in m.sex_rows} == {"F", "M"}
+    assert sum(v[1] for v in m.sex_coop.values()) == 2 * m.nb_game or m.nb_game == 0
+
+
+def t_sex_neutral_factors_keep_run():
+    """Płeć z osobnego generatora: przy mnożnikach 1,0 przebieg (gry, ruchy, energia) taki sam jak bez modułu."""
+    kw = dict(compat_N=120, frail_share=0.3, group_on=True, end_cycle=300)
+    a = _rest_model(**kw)
+    b = _rest_model(sex_on=True, speed_factor_female=1.0, speed_factor_female_older=1.0, **kw)
+    a.run(301)
+    b.run(301)
+    assert a.nb_game == b.nb_game
+    assert [(p._loc, p.score, p.energy) for p in a.players] == [(p._loc, p.score, p.energy) for p in b.players]
+    assert any(p.sex == "F" for p in b.players)
+
+
+def t_sex_group_composition():
+    m = _rest_model(compat_N=3000, group_on=True, sex_on=True, frail_share=0.0)
+    def fem(ps):
+        return sum(p.sex == "F" for p in ps) / len(ps)
+    alone = [p for p in m.players if p.unit_type == "single"]
+    kid = [p for p in m.players if p.unit_type == "with_child"]
+    assert abs(fem(alone) - 0.34) < 0.06 and abs(fem(kid) - 0.6) < 0.06, (fem(alone), fem(kid))
+    assert abs(fem(m.players) - 0.5) < 0.04
+    for lead in m.group_leads:                         # prędkość grupy z prędkościami po płci
+        n = 1 + len(lead.grp_adults) + len(lead.grp_children)
+        slow = min([lead.speed_factor] + [q.speed_factor for q in lead.grp_adults]
+                   + [m.p.speed_factor_child] * len(lead.grp_children))
+        assert abs(lead.move_speed - m.p.player_speed * slow * (1 - m.p.group_speed_penalty * (n - 1))) < 1e-9
+
+
+def t_sex_bad_params_blocked():
+    for kw in (dict(female_share=1.2), dict(speed_factor_female=0.0), dict(fatigue_factor_female=-1.0)):
+        try:
+            _rest_model(compat_N=20, sex_on=True, **kw)
+        except ModelError:
+            continue
+        raise AssertionError("niepoprawne parametry Modułu 8 powinny być zablokowane: %s" % kw)
+
+
+# --- Moduł 5c: decyzja o wyjściu podejmowana przez agenta -----------------------------------------
+def _visit_model(**kw):
+    base = dict(visit_profile_on=True, visit_mode="agent", thermal_month=7, bank_mean_stay=1000, compat_N=200)
+    base.update(kw)
+    return _bank_model(**base)
+
+
+def t_visit_agent_pool_mode_is_inert():
+    # visit_mode = pool: parametry 5c nie zmieniają niczego (to samo co 5b)
+    a = _bank_model(visit_profile_on=True, thermal_month=7, end_cycle=400, thermal_full_day=False)
+    b = _bank_model(visit_profile_on=True, thermal_month=7, end_cycle=400, thermal_full_day=False,
+                    visit_propensity_sigma=0.9, visit_child_alone_share=0.5, dark_visit_on=True,
+                    visit_calib="rate", visit_older_share=0.3)
+    a.run(400); b.run(400)
+    assert a.bank_metrics() == b.bank_metrics() and b.visit_rng is None and b.visit_rows == []
+
+
+def t_visit_agent_requires_profile_and_valid_params():
+    for kw in (dict(visit_profile_on=False), dict(visit_mode="x"), dict(visit_calib="x"), dict(visit_day_type="x"),
+               dict(visit_older_share=1.0), dict(dark_d=1.5), dict(visit_cap_walk_min=[100.0]),
+               dict(visit_avail_workday=[1.0] * 23), dict(visit_propensity_sigma=-0.1)):
+        try:
+            _visit_model(**kw)
+        except ModelError:
+            continue
+        raise AssertionError("niepoprawne parametry Modułu 5c powinny być zablokowane: %s" % kw)
+
+
+def t_visit_agent_share_calibration_hits_target():
+    m = _visit_model(visit_cap_on=False, bank_present_share=0.1, visit_export=True, visit_share_ref="share")
+    assert abs(m._visit_expect("regular", m.visit_lam0["regular"])[0] - 0.1) < 1e-6
+    while m.cycle <= m.p.end_cycle:
+        m.step()
+    row = m.visit_rows[0]
+    assert len(row) == len(VISIT_HEADER) and row[2] == "regular"
+    assert abs(row[8] - 0.1) < 0.02, row[8]                     # zrealizowany średni udział ≈ cel
+
+
+def t_visit_agent_rate_calibration():
+    m = _visit_model(visit_calib="rate", visit_rate_per_day=0.5, visit_cap_on=False)
+    assert abs(m._visit_expect("regular", m.visit_lam0["regular"])[1] - 0.5) < 1e-6
+    lam_free = _visit_model(visit_calib="rate", visit_rate_per_day=0.5, visit_day_type="free").visit_lam0["regular"]
+    assert lam_free < m.visit_lam0["regular"]                    # w dzień roboczy mniej godzin -> większe λ₀
+
+
+def t_visit_agent_propensity_lognormal_mean_one():
+    m = _visit_model(compat_N=3000, visit_propensity_sigma=0.5)
+    a = [p.visit_a for p in m.visit_units]
+    mean = sum(a) / len(a)
+    assert abs(mean - 1.0) < 0.05 and min(a) > 0 and max(a) > 2.0, mean
+    assert all(p.visit_a == 1.0 for p in _visit_model(visit_propensity_sigma=0.0).visit_units)
+
+
+def t_visit_agent_workday_availability():
+    m = _visit_model()
+    c = int(4 * 3600 / m.p.cycle_seconds)                           # 10:00
+    f = _visit_model(visit_day_type="free")
+    assert abs(m.visit_factor("regular", 10.5) / f.visit_factor("regular", 10.5) - 0.4) < 1e-12
+    assert m.visit_factor("older", 10.5) == f.visit_factor("older", 10.5)
+    assert m.visit_factor("regular", 10.5, avail_child=True) == 0.05 / 0.4 * m.visit_factor("regular", 10.5)
+    assert c > 0
+
+
+def t_visit_agent_darkness_factor():
+    m = _visit_model(thermal_month=12, dark_visit_on=True)
+    P = m.p
+    assert m.visit_dark(12.0, 0.62) == 1.0 and m.visit_dark(20.0, 0.62) == 0.62
+    mid = (P.sun_set_by_month[11] + P.sun_dusk_by_month[11]) / 2
+    assert abs(m.visit_dark(mid, 0.62) - 0.81) < 1e-9
+    off = _visit_model(thermal_month=12)
+    assert abs(m.visit_factor("regular", 19.5) / off.visit_factor("regular", 19.5) - 0.62) < 1e-12
+    assert m.visit_factor("regular", 12.5) == off.visit_factor("regular", 12.5)
+
+
+def t_visit_agent_heat_shortens_stay():
+    f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parki", "termika", "thermal_hourly.csv")
+    kw = dict(compat_N=40, bank_on=True, visit_profile_on=True, visit_mode="agent", thermal_on=True, thermal_file=f,
+              thermal_month=7)
+    typ, hot = _rest_model(thermal_scenario="typowy", **kw), _rest_model(thermal_scenario="upal", **kw)
+    off = _rest_model(thermal_scenario="upal", visit_heat_stay_on=False, **kw)
+    c15 = 15.5
+    assert abs(typ.visit_mu("regular", c15) - 1.0 / typ.p.bank_mean_stay) < 1e-15   # dzień typowy: bez zmiany
+    assert hot.visit_mu("older", c15) > hot.visit_mu("regular", c15) > off.visit_mu("regular", c15)
+
+
+def t_visit_agent_daily_cap_blocks_return():
+    m = _visit_model(compat_N=60, bank_present_share=0.6, bank_mean_stay=20000, visit_cap_stay_min=10.0,
+                     visit_export=True)
+    while m.cycle < 2000:
+        m.step()
+    capped = [p for p in m.visit_units if p.done_today]
+    assert capped and all(not p.in_park for p in capped)
+    assert all(p.day_park <= 10.0 * 60 / m.p.cycle_seconds + 1 for p in m.visit_units)
+
+
+def t_visit_agent_older_share_target():
+    m = _rest_model(compat_N=400, frail_share=0.2, bank_on=True, bank_present_share=0.1, visit_profile_on=True,
+                    visit_mode="agent", visit_older_share=0.4, visit_cap_on=False, thermal_month=7, visit_share_ref="share")
+    t = m.visit_target
+    n_old, n = m.visit_stat["older"]["persons"], len(m.players)
+    assert abs(t["older"] * n_old / (0.1 * n) - 0.4) < 1e-9
+    assert abs((t["older"] * n_old + t["regular"] * (n - n_old)) / n - 0.1) < 1e-9
+    z = _rest_model(compat_N=400, frail_share=0.2, bank_on=True, visit_profile_on=True, visit_mode="agent",
+                    visit_park="zachodni", visit_cap_on=False, thermal_month=7, visit_share_ref="share")
+    assert abs(z.visit_target["older"] * z.visit_stat["older"]["persons"] / (z.p.bank_present_share * n) - 0.413) < 1e-9
+
+
+def t_visit_agent_share_ref_5b_matches_pool_mean():
+    # cel = średnia s(t) z 5b w oknie dnia, więc przełączenie 5b -> 5c nie zmienia średniej liczby osób
+    m = _visit_model(bank_present_share=0.25)
+    n = int(math.ceil(16 * 3600 / m.p.cycle_seconds / 40))
+    mean5b = sum(m.bank_share(k * 40) for k in range(n)) / n
+    assert abs(m.visit_target["regular"] - mean5b) < 1e-12 and mean5b < 0.25
+    try:
+        _visit_model(visit_park="xyz")
+        assert False
+    except ModelError:
+        pass
+
+
+def t_visit_agent_youth_and_groups():
+    m = _rest_model(compat_N=300, group_on=True, bank_on=True, visit_profile_on=True, visit_mode="agent",
+                    visit_child_alone_share=0.5, thermal_month=7, end_cycle=300, thermal_full_day=False)
+    ys = [p for p in m.players if p.youth]
+    assert ys and all(p.group_id == -1 and not (p.frail or p.aided) for p in ys)
+    assert all(p.group_lead is None for p in m.visit_units)
+    for _ in range(300):
+        m.step()
+    for lead in m.group_leads:
+        assert all(q.in_park == lead.in_park for q in lead.grp_adults)
+        assert all(c.in_park == lead.in_park for c in lead.grp_children)
 
 
 TESTS = [(name[2:], fn) for name, fn in sorted(globals().items()) if name.startswith("t_") and callable(fn)]
