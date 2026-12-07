@@ -326,6 +326,19 @@ DEFAULTS = {
     "k_heat_aided": 0.015,
     "path_shade_default": 0.0,         # udział cienia odcinka bez pola shade (latem) / shade_leafless (bez liści)
     "thermal_export": False,           # thermal_results.csv
+    # T5 (R1 przeglądu ABM 7.12): koszt trasy w słońcu (Melnikov i in. 2022, Sci Rep 12:2441); wymaga thermal_on
+    # długość postrzegana = L · (1 + (β − 1) · s), s = 1 − (1 − ρ) · cień odcinka; β = 1 -> bez zmian
+    "route_sun_on": False,
+    "route_sun_beta": 1.0,             # β słońca (Singapur 1,16); PR-b a: do kalibracji z Z8, domyślnie 1
+    "route_sun_beta_older": -1.0,      # β starszych (frail, aided); < 0 = jak route_sun_beta (wiosną hipoteza < 1)
+    "route_sun_tree_rho": 0.5,         # ρ: cień drzewa liczy się jak ρ słońca [założenie, do sprawdzenia w źródle]
+    "route_sun_walk_m": 50.0,          # spacer: logit −(β − 1) · s · L / walk_m (0 = tylko drogi do ławek i celów)
+    "route_sun_min_dutci": 0.5,        # słońce „jest”, gdy UTCI słońce − cień > tyle °C (noc i zmierzch: bez T5)
+    # T6 (R3 przeglądu): cień wydłuża pobyt na ławce (Nguyen i in. 2026: ×1–3,5; Li 2024: starsi optimum 60%)
+    "dwell_shade_on": False,
+    "dwell_shade_max": 2.0,            # mnożnik pobytu przy pełnym komforcie (wrażliwość 1–3,5)
+    "dwell_shade_opt_older": 0.6,      # starsi: komfort max przy tym udziale cienia ławki
+    "shade_export": False,             # shade_results.csv (T5, T6)
     # --- Moduł 9: hałas, powietrze, atraktory (decyzje H, P, R; domyślnie wyłączony) ---
     # dane: web/parki/srodowisko/ z env_prep.py (sieć z polami noise_db, att_stop_n; ławki z noise_db, att_<typ>)
     "noise_on": False,                 # hałas (SMH 2022, suma LDWN; H-a a, H-g a: stała mapa)
@@ -576,6 +589,13 @@ GUI_PARAMETERS = [
         ("k_heat_regular", "k upału – zwykli"), ("k_heat_frail", "k upału – starsi"), ("k_heat_aided", "k upału – z laską"),
         ("path_shade_default", "Cień odcinka bez danych"),
         ("thermal_export", "Eksport thermal_results.csv"),
+        ("route_sun_on", "T5: koszt trasy w słońcu"), ("route_sun_beta", "T5: β słońca"),
+        ("route_sun_beta_older", "T5: β starszych (< 0 = jak wszyscy)"),
+        ("route_sun_tree_rho", "T5: ρ cienia drzewa"), ("route_sun_walk_m", "T5: metry na logit spaceru"),
+        ("route_sun_min_dutci", "T5: próg słońca (UTCI, °C)"),
+        ("dwell_shade_on", "T6: cień wydłuża pobyt"), ("dwell_shade_max", "T6: mnożnik pobytu max"),
+        ("dwell_shade_opt_older", "T6: optimum cienia – starsi"),
+        ("shade_export", "Eksport shade_results.csv"),
     ]),
     ("Moduł 9 – hałas, powietrze, atraktory", [
         ("noise_on", "Hałas (mapa akustyczna 2022)"),
@@ -1259,6 +1279,14 @@ class Player:
         self.th_seeking = False       # Moduł 4b (T1): agent już wybrał ławkę w tym epizodzie szukania
         self.th_detour_sum = 0.0      # Moduł 4b (T1): nadłożona droga do wybranej strefy (m) i liczba wyborów
         self.th_detour_n = 0
+        self.sh_len = 0.0             # T5: przebyte metry i metry „w słońcu” (s · L, tylko gdy słońce jest)
+        self.sh_sun = 0.0
+        self.sh_mult = 1.0            # T6: mnożnik pobytu bieżącego odpoczynku, cykle odpoczynku, dodatek
+        self.sh_bout = 0
+        self.sh_extra = -1            # -1 = dodatek jeszcze nie policzony
+        self.sh_mult_sum = 0.0        # T6: suma mnożników, liczba odpoczynków, suma cykli dodanych
+        self.sh_rest_n = 0
+        self.sh_extra_sum = 0
         self.low_energy_cycles = 0    # cykle marszu z energią < rest_threshold (szuka strefy)
         self.zero_energy_cycles = 0   # cykle marszu z energią 0
         self.park_cycles = 0          # cykle w parku
@@ -1668,18 +1696,19 @@ class Player:
             if hop is not None and hop in candidates:
                 return hop                 # Moduł 6: najkrótsza droga do celu albo wyjścia
         if self.model.rest_next_hop is not None and self.need_energy() < self.model.p.rest_threshold:
-            if self.model.bench_hops is not None:     # Moduł 4c: droga do wybranej ławki
+            rnh, bhs, bd = self.model.route_tables(self.decider())   # T5: drogi starszych osobno
+            if bhs is not None:     # Moduł 4c: droga do wybranej ławki
                 z = self.model.bench_target(self)
                 if z is not None and self.model.thermal is not None and not self.th_seeking:
                     self.th_seeking = True        # Moduł 4b: nadłożona droga przy pierwszym wyborze
-                    bd, v = self.model.bench_dist, self.current_node
+                    v = self.current_node
                     self.th_detour_sum += bd[z][v] - min(bd[q][v] for q in bd if v in bd[q])
                     self.th_detour_n += 1
                 if z is not None:
-                    hop = self.model.bench_hops[z].get(self.current_node)
+                    hop = bhs[z].get(self.current_node)
                     if hop is not None and hop in candidates:
                         return hop
-            hop = self.model.rest_next_hop.get(self.current_node)
+            hop = rnh.get(self.current_node)
             if hop is not None and hop in candidates:
                 return hop                 # najkrótsza droga do najbliższej strefy
         return self.weighted_next_node(candidates)
@@ -1695,6 +1724,8 @@ class Player:
             lg = self.sensitivity * fb + self.social_sensitivity * social
             if self.model.env is not None:     # Moduł 9 (N1): hałas odcinka
                 lg += self.model.env.path_logit(self, self.current_node, c)
+            if self.model.thermal is not None and self.model.p.route_sun_on:   # T5: słońce odcinka
+                lg += self.model.thermal.walk_logit(self, self.current_node, c)
             logits.append(lg)
         mx = max(logits)
         weights = [math.exp(l - mx) for l in logits]   # rnd_choice normalizuje wagi
@@ -1719,6 +1750,8 @@ class Player:
                 self.used_bypass = True
             if self.model.env is not None:     # Moduł 9: hałas odcinka (licznik), R3 postój przy atraktorze
                 self.model.env.on_edge(self, self.current_node, new_target)
+            if self.model.shade_track:         # T5: metry w słońcu (licznik)
+                self.model.thermal.on_edge(self, self.current_node, new_target)
             self.path = net.adj[self.current_node][new_target]
             self.path_pos = 0.0
             self.prev_node = self.current_node
@@ -1857,6 +1890,7 @@ class Player:
                 rr *= env.recovery(self, self.current_node)
             self.energy = min(P.rest_target, self.energy + rr)
             self.rest_cycles += 1
+            self.sh_bout += 1
             if grp:                        # Moduł 7: grupa rusza, gdy odpocznie ten, kto ją zatrzymał
                 for q in self.grp_adults + self.grp_children:
                     rq = q.rest_recovery_rate()
@@ -1864,11 +1898,11 @@ class Player:
                         rq *= env.recovery(q, self.current_node)
                     q.energy = min(P.rest_target, q.energy + rq)
                     q.rest_cycles += 1
-                if self.rest_who.energy >= end:
+                if self.rest_who.energy >= end and not self._shade_hold():
                     self.resting = False
                     for q in self.grp_adults + self.grp_children:
                         q.resting = False
-            elif self.energy >= end:
+            elif self.energy >= end and not self._shade_hold():
                 self.resting = False
             return self.resting
         if (self.need_energy() < P.rest_threshold and self.current_node in m.rest_zone_set
@@ -1883,6 +1917,11 @@ class Player:
             if m.thermal is not None:
                 self.rest_end = m.thermal.rest_end(self.decider(), self.current_node)
                 self.th_seeking = False
+                if P.dwell_shade_on:       # T6: cień wydłuża pobyt
+                    self.sh_mult = m.thermal.dwell_mult(self.decider(), self.current_node)
+                    self.sh_mult_sum += self.sh_mult
+                    self.sh_rest_n += 1
+            self.sh_bout, self.sh_extra = 1, -1
             if m.env is not None:
                 m.env.on_rest(self, self, self.current_node)
             self.resting = True
@@ -1898,6 +1937,18 @@ class Player:
                 c.resting = True
                 c.rest_cycles += 1
                 c.rest_bouts_n += 1
+            return True
+        return False
+
+    def _shade_hold(self):
+        """T6: True = agent zostaje na ławce po odzysku energii: dodatek = round((m − 1) × cykle odpoczynku)."""
+        if not self.model.p.dwell_shade_on:
+            return False
+        if self.sh_extra < 0:
+            self.sh_extra = int(math.floor((self.sh_mult - 1.0) * self.sh_bout + 0.5))   # jak round w GAML
+            self.sh_extra_sum += self.sh_extra
+        if self.sh_extra > 0:
+            self.sh_extra -= 1
             return True
         return False
 
@@ -2289,6 +2340,8 @@ class ThermalEnv:
         else:
             self.t_air, self.utci_shade = P.thermal_t_air, P.thermal_t_air
             self.utci_sun, self.leaf_on = P.thermal_t_air + P.thermal_sun_gain, bool(P.thermal_leaf_on)
+        if self.model.route_ready:         # T5: drogi na nowo, gdy zmienia się słońce albo liście
+            self.model._route_rebuild()
 
     def zone_sun(self, v):
         s = self._sun.get(v)
@@ -2317,6 +2370,61 @@ class ThermalEnv:
         shade = P.path_shade_default if sh is None else (sh[0] if self.leaf_on else sh[1])
         utci = self.utci_sun - (self.utci_sun - self.utci_shade) * shade
         return 1.0 + k * max(0.0, utci - P.utci_heat_threshold)
+
+    # --- T5 (R1 przeglądu): koszt trasy w słońcu -----------------------
+    def edge_sun(self, a, b):
+        """T5: nasłonecznienie odcinka s = 1 − (1 − ρ) · cień (cień drzewa liczy się jak ρ słońca)."""
+        P = self.model.p
+        sh = self.edge_shade.get((min(a, b), max(a, b)))
+        shade = P.path_shade_default if sh is None else (sh[0] if self.leaf_on else sh[1])
+        return 1.0 - (1.0 - P.route_sun_tree_rho) * shade
+
+    def sun_up(self):
+        return self.utci_sun - self.utci_shade > self.model.p.route_sun_min_dutci
+
+    def route_beta(self, p):
+        P = self.model.p
+        bo = P.route_sun_beta_older
+        return bo if bo >= 0 and EnvMod.older(p) else P.route_sun_beta
+
+    def route_cost(self, beta):
+        """T5: koszt krawędzi dla Dijkstry = L · (1 + (β − 1) · s)."""
+        k = beta - 1.0
+
+        def cost(a, b, pl):
+            return _polyline_length(pl) * (1.0 + k * self.edge_sun(a, b))
+        return cost
+
+    def walk_logit(self, p, a, b):
+        """T5: spacer bez celu: logit −(β − 1) · s · L / route_sun_walk_m (0 bez słońca albo przy β = 1)."""
+        P = self.model.p
+        k = self.route_beta(p) - 1.0
+        if k == 0.0 or P.route_sun_walk_m <= 0 or not self.sun_up():
+            return 0.0
+        return -k * self.edge_sun(a, b) * _polyline_length(self.model.network.adj[a][b]) / P.route_sun_walk_m
+
+    def on_edge(self, p, a, b):
+        L = _polyline_length(self.model.network.adj[a][b])
+        p.sh_len += L
+        if self.sun_up():
+            p.sh_sun += L * self.edge_sun(a, b)
+
+    # --- T6 (R3 przeglądu): cień wydłuża pobyt --------------------------
+    def dwell_mult(self, p, v):
+        """T6: mnożnik pobytu 1 + (max − 1) · h; h = komfort strefy: chcący cienia – udział cienia
+        (starsi: max przy dwell_shade_opt_older, Li 2024), chcący słońca – udział słońca."""
+        P = self.model.p
+        sun = self.zone_sun(v)
+        if self.t_air > p.th_t50:
+            sh = 1.0 - sun
+            if EnvMod.older(p):
+                opt = P.dwell_shade_opt_older
+                h = max(0.0, 1.0 - abs(sh - opt) / max(opt, 1.0 - opt))
+            else:
+                h = sh
+        else:
+            h = sun
+        return 1.0 + (P.dwell_shade_max - 1.0) * h
 
     def rest_end(self, p, v):
         """T2: energia końca odpoczynku w strefie v (niedopasowana: wcześniej)."""
@@ -2386,6 +2494,13 @@ class Model:
         self.rest_zones = []
         self.rest_zone_set = frozenset()
         self.thermal = None           # Moduł 4b (ThermalEnv), tylko przy thermal_on i rest_on
+        self.route_ready = False      # T5: tablice dróg z kosztem słońca gotowe (po ustawieniu celów)
+        self.route_key = None         # T5: (liście, słońce) bieżących tablic
+        self.route_cache = {}         # T5: (liście, słońce) -> tablice
+        self.route_cost = None        # T5: koszt krawędzi dla wszystkich (None = długość)
+        self.route_older = None       # T5: (rest_next_hop, bench_hops, bench_dist) starszych przy innym β
+        self.shade_track = False      # T5/T6: liczniki shade_results.csv
+        self.shade_rows = []          # shade_results.csv
         self.thermal_rows = []        # thermal_results.csv
         self.env = None               # Moduł 9 (EnvMod), przy noise_on / att_on / air_on
         self.env_rows = []            # env_results.csv
@@ -2510,6 +2625,7 @@ class Model:
             if not P.rest_on:
                 raise ModelError("Moduł 4b (thermal_on) wymaga rest_on = true (energia i strefy odpoczynku).")
             self.thermal = ThermalEnv(self)
+        self._check_shade_params()
         if P.noise_on or P.att_on or P.att_stop_on or P.air_on:
             self.env = EnvMod(self)
         if P.bank_on:
@@ -2521,6 +2637,9 @@ class Model:
             self._setup_destinations()
         elif P.movement_mode not in ("default", "schelling"):
             raise ModelError("movement_mode: default / destinations / schelling, nie %s" % P.movement_mode)
+        if P.route_sun_on:                 # T5: po celach (Moduł 6), żeby drogi do celów też liczyły słońce
+            self.route_ready = True
+            self._route_rebuild()
         if P.partner_distance not in ("euclid", "network"):
             raise ModelError("partner_distance: euclid / network, nie %s" % P.partner_distance)
         if P.group_on:
@@ -3471,9 +3590,69 @@ class Model:
                 sum(p.visit_no for p in self.players) / n,
                 self.bank_cross_visit / max(1, self.bank_games)]
 
-    def _next_hop_to(self, targets, skip=None, dist_out=None):
+    def _check_shade_params(self):
+        """T5, T6: tylko przy thermal_on; zakresy parametrów."""
+        P = self.p
+        if (P.route_sun_on or P.dwell_shade_on) and self.thermal is None:
+            raise ModelError("T5 (route_sun_on) i T6 (dwell_shade_on) wymagają thermal_on = true.")
+        if P.route_sun_on:
+            if P.route_sun_beta <= 0 or not (0.0 <= P.route_sun_tree_rho <= 1.0) or P.route_sun_walk_m < 0:
+                raise ModelError("T5: route_sun_beta > 0, route_sun_tree_rho w [0, 1], route_sun_walk_m >= 0.")
+            if P.route_sun_beta_older == 0:
+                raise ModelError("T5: route_sun_beta_older > 0 albo < 0 (= jak wszyscy).")
+        if P.dwell_shade_on and (P.dwell_shade_max < 1.0 or not (0.0 < P.dwell_shade_opt_older <= 1.0)):
+            raise ModelError("T6: dwell_shade_max >= 1, dwell_shade_opt_older w (0, 1].")
+        self.shade_track = self.thermal is not None and (P.route_sun_on or P.shade_export)
+
+    def route_tables(self, p):
+        """T5: (rest_next_hop, bench_hops, bench_dist) dla agenta p (starsi osobno przy innym β)."""
+        if self.route_older is not None and EnvMod.older(p):
+            return self.route_older
+        return self.rest_next_hop, self.bench_hops, self.bench_dist
+
+    def _route_tables(self, cost):
+        rest = self._next_hop_to(self.rest_zones, cost=cost)
+        bh = bd = None
+        if self.bench_hops is not None:
+            bh, bd = {}, {}
+            for z in self.rest_zones:
+                d = {}
+                bh[z] = self._next_hop_to([z], dist_out=d, cost=cost)
+                bd[z] = d
+        return rest, bh, bd
+
+    def _route_rebuild(self):
+        """T5: drogi do stref, ławek i celów z kosztem słońca; bez słońca (noc) po długościach.
+        Przelicza tylko przy zmianie (liście, słońce); wynik w pamięci podręcznej."""
+        P, th = self.p, self.thermal
+        key = (th.leaf_on, th.sun_up())
+        if key == self.route_key:
+            return
+        self.route_key = key
+        if key not in self.route_cache:
+            b, bo = P.route_sun_beta, P.route_sun_beta_older
+            cost = th.route_cost(b) if key[1] and b != 1.0 else None
+            reg = self._route_tables(cost)
+            dest = None
+            if self.dest_hops is not None:
+                dest = {d: self._next_hop_to([d], skip=self.outside, cost=cost) for d in self.dests}
+                dest["exit"] = self._next_hop_to(self.entrances, skip=self.outside, cost=cost)
+            old = None
+            if bo > 0 and bo != b:
+                old = self._route_tables(th.route_cost(bo) if key[1] and bo != 1.0 else None)
+            self.route_cache[key] = (reg, dest, old, cost)
+        reg, dest, old, cost = self.route_cache[key]
+        self.rest_next_hop = reg[0]
+        if reg[1] is not None:
+            self.bench_hops, self.bench_dist = reg[1], reg[2]
+        if dest is not None:
+            self.dest_hops = dest
+        self.route_older, self.route_cost = old, cost
+
+    def _next_hop_to(self, targets, skip=None, dist_out=None, cost=None):
         """Dijkstra z wielu źródeł po długościach krawędzi: dla każdego węzła sąsiad bliżej najbliższej strefy.
-        skip: krawędzie (a, b) pomijane (obejście dla odwiedzających)."""
+        skip: krawędzie (a, b) pomijane (obejście dla odwiedzających). cost(a, b, polilinia): koszt krawędzi
+        zamiast długości (T5)."""
         import heapq
         net = self.network
         dist = {t: 0.0 for t in targets}
@@ -3487,7 +3666,7 @@ class Model:
             for u, pl in net.adj[v].items():
                 if skip and (v, u) in skip:
                     continue
-                du = dv + _polyline_length(pl)
+                du = dv + (_polyline_length(pl) if cost is None else cost(v, u, pl))
                 if du < dist.get(u, math.inf):
                     dist[u] = du
                     hop[u] = v
@@ -3532,8 +3711,9 @@ class Model:
         th = self.thermal if P.bench_thermal_w > 0 else None     # Moduł 4b (T1): dopasowanie cieplne
         th_det = th.detour_m(dec) * P.bench_thermal_w if th is not None else 0.0
         best, best_cost = None, 0.0
+        bdist = self.route_tables(dec)[2]    # T5: postrzegana droga (starsi osobno przy innym β)
         for z in self.rest_zones:
-            d = self.bench_dist[z].get(v)
+            d = bdist[z].get(v)
             if d is None:
                 continue
             cost = d
@@ -4294,6 +4474,29 @@ class Model:
                                       sum(p.th_heat_sum for p in ps) / wc if wc else "n/a",
                                       det / dn if dn else "n/a"] + par)
 
+    def _reflex_export_shade(self):
+        """shade_results.csv: wiersz = profil wieku × przebieg (T5 trasa w słońcu, T6 pobyt w cieniu)."""
+        P, th = self.p, self.thermal
+        par = [P.route_sun_on, P.route_sun_beta, P.route_sun_beta_older, P.route_sun_tree_rho, P.route_sun_walk_m,
+               P.route_sun_min_dutci, P.dwell_shade_on, P.dwell_shade_max, P.dwell_shade_opt_older,
+               P.thermal_scenario, P.thermal_month, P.path_shade_default, len(th.edge_shade)]
+        for g in ("regular", "frail", "aided"):
+            ps = [p for p in self.players if p.profile() == g]
+            n = len(ps)
+            if n == 0:
+                continue
+            pc = max(1, sum(p.park_cycles for p in ps))
+            ln = sum(p.sh_len for p in ps)
+            rn = sum(p.sh_rest_n for p in ps)
+            bouts = sum(p.rest_bouts_n for p in ps)
+            dn = sum(p.th_detour_n for p in ps)
+            self.shade_rows.append([P.variant_name, self.seed, g, n, bouts / n,
+                                    sum(p.rest_cycles for p in ps) / pc, ln / n,
+                                    sum(p.sh_sun for p in ps) / ln if ln else "n/a",
+                                    sum(p.sh_mult_sum for p in ps) / rn if rn else "n/a",
+                                    sum(p.sh_extra_sum for p in ps) / bouts if bouts else "n/a",
+                                    sum(p.th_detour_sum for p in ps) / dn if dn else "n/a"] + par)
+
     def _reflex_export_metrics(self):
         self.ablation_rows.append([self.p.variant_name, self.mean_score_all(), self.mean_for("QLEARN"),
                                    self.mean_for("AQLEARN"), self.mean_for_classic(),
@@ -4358,6 +4561,8 @@ class Model:
             self._reflex_export_bench()
         if P.thermal_export and self.thermal is not None and self.cycle == P.end_cycle:
             self._reflex_export_thermal()
+        if P.shade_export and self.thermal is not None and self.cycle == P.end_cycle:
+            self._reflex_export_shade()
         if P.group_export and self.group_rng is not None and self.cycle == P.end_cycle:
             self._reflex_export_groups()
         if P.sex_export and self.sex_rng is not None and self.cycle == P.end_cycle:
@@ -4502,6 +4707,13 @@ THERMAL_HEADER = ["variant_name", "seed", "group", "n_agents", "rest_bouts_per_a
                   "utci_heat_threshold", "k_heat_regular", "k_heat_frail", "k_heat_aided", "path_shade_default",
                   "zones_with_sun_data", "edges_with_shade_data"]
 
+SHADE_HEADER = ["variant_name", "seed", "group", "n_agents", "rest_bouts_per_agent", "rest_cycle_share",
+                "walked_m_per_agent", "sun_share_walked", "mean_dwell_mult", "extra_rest_cycles_per_bout",
+                "mean_detour_m", "route_sun_on", "route_sun_beta", "route_sun_beta_older", "route_sun_tree_rho",
+                "route_sun_walk_m", "route_sun_min_dutci", "dwell_shade_on", "dwell_shade_max",
+                "dwell_shade_opt_older", "thermal_scenario", "thermal_month", "path_shade_default",
+                "edges_with_shade_data"]
+
 SEX_HEADER = ["variant_name", "seed", "sex", "profile", "n_agents", "mean_speed_factor", "rest_bouts_per_agent",
               "rest_cycle_share", "low_energy_share", "games_per_agent", "coop_with_same_sex", "coop_with_other_sex",
               "share_alone", "female_share", "female_share_older", "speed_factor_female", "speed_factor_female_older",
@@ -4530,6 +4742,7 @@ CSV_HEADERS = {
     "visit_results.csv": VISIT_HEADER,
     "env_results.csv": ENV_HEADER,
     "thermal_results.csv": THERMAL_HEADER,
+    "shade_results.csv": SHADE_HEADER,
     "profiles_results.csv": PROFILE_HEADER,
     "bench_results.csv": BENCH_HEADER,
     "family_timeseries.csv": ["variant_name", "seed", "cycle", "family_id", "size", "share_ALLC", "share_ALLD"],
@@ -4781,6 +4994,7 @@ class BatchRun:
         self.sex_rows = []
         self.visit_rows = []
         self.env_rows = []
+        self.shade_rows = []
         self.done = 0
         self.current = None
 
@@ -4822,6 +5036,7 @@ class BatchRun:
                 self.sex_rows += m.sex_rows
                 self.visit_rows += m.visit_rows
                 self.env_rows += m.env_rows
+                self.shade_rows += m.shade_rows
                 self.done += 1
                 self.current = None
         return self.done >= len(self.jobs)
@@ -4839,7 +5054,8 @@ BATCH_OUTPUTS = [("ablation_results.csv", "ablation_rows"), ("regression_fingerp
                  ("family_timeseries.csv", "family_rows"), ("profiles_results.csv", "profile_rows"),
                  ("bench_results.csv", "bench_rows"), ("thermal_results.csv", "thermal_rows"),
                  ("groups_results.csv", "group_rows"), ("sex_results.csv", "sex_rows"),
-                 ("visit_results.csv", "visit_rows"), ("env_results.csv", "env_rows")]
+                 ("visit_results.csv", "visit_rows"), ("env_results.csv", "env_rows"),
+                 ("shade_results.csv", "shade_rows")]
 
 
 def batch_outputs(b):
@@ -6959,6 +7175,119 @@ def t_env_air_table():
                    thermal_month=3)
     v = [m.env.visit_mult(h) for h in range(24)]
     assert all(0.9 < x <= 1.0 for x in v) and min(v) < 0.995, v
+
+
+# --- T5, T6 (R1 i R3 przeglądu ABM 7.12): trasa w słońcu, cień wydłuża pobyt ---------------------------
+
+def t_shade_requires_thermal():
+    for kw in (dict(route_sun_on=True), dict(dwell_shade_on=True)):
+        try:
+            _rest_model(compat_N=20, **kw)
+            raise AssertionError("brak błędu dla %s" % kw)
+        except ModelError:
+            pass
+
+
+def t_shade_neutral_is_identical():
+    """β = 1 i mnożnik pobytu 1: przebieg identyczny jak sam moduł 4b (także z wyborem ławki)."""
+    kw = dict(compat_N=60, thermal_on=True, thermal_t_air=30.0, bench_choice_on=True, end_cycle=400,
+              thermal_full_day=False, rest_zone_count=6, path_shade_default=0.3)
+    a = _rest_model(**kw)
+    b = _rest_model(route_sun_on=True, route_sun_beta=1.0, dwell_shade_on=True, dwell_shade_max=1.0,
+                    shade_export=True, **kw)
+    for m in (a, b):
+        m.run(400)
+    assert [p.location for p in a.players] == [p.location for p in b.players]
+    assert a.rest_bouts > 0 and a.nb_game == b.nb_game and a.rest_bouts == b.rest_bouts
+
+
+def t_shade_route_cost_formula():
+    m = _rest_model(compat_N=20, thermal_on=True, route_sun_on=True, route_sun_beta=1.16)
+    th = m.thermal
+    a = next(iter(m.network.adj))
+    b, pl = next(iter(m.network.adj[a].items()))
+    L = _polyline_length(pl)
+    th.edge_shade[(min(a, b), max(a, b))] = (1.0, 0.0)
+    assert abs(th.edge_sun(a, b) - 0.5) < 1e-12                     # pełny cień drzewa = ρ słońca
+    assert abs(th.route_cost(1.16)(a, b, pl) - L * 1.08) < 1e-9
+    th.leaf_on = False                                              # bez liści: shade_leafless = 0
+    assert abs(th.route_cost(1.16)(a, b, pl) - L * 1.16) < 1e-9
+    assert th.route_cost(1.0)(a, b, pl) == L
+
+
+def t_shade_route_avoids_sun():
+    """T5: przy β > 1 droga do strefy omija odcinki w słońcu, jeśli jest równie krótka w cieniu."""
+    m = _rest_model(compat_N=20, thermal_on=True, route_sun_on=True, route_sun_beta=3.0, path_shade_default=1.0,
+                    rest_zone_count=1)
+    z = m.rest_zones[0]
+    plain = m._next_hop_to([z])
+    v = max(plain, key=lambda u: _dist(m.network.vertices[u], m.network.vertices[z]))
+    sunny = set()
+    u = v
+    while u != z:                                   # najkrótsza droga po długości: w słońcu
+        w = plain[u]
+        sunny.add((min(u, w), max(u, w)))
+        m.thermal.edge_shade[(min(u, w), max(u, w))] = (0.0, 0.0)
+        u = w
+    m.route_key, m.route_cache = None, {}
+    m._route_rebuild()
+    u, used, steps = v, 0, 0
+    while u != z and steps < 10000:
+        w = m.rest_next_hop[u]
+        used += (min(u, w), max(u, w)) in sunny
+        u, steps = w, steps + 1
+    assert u == z and used < len(sunny), (used, len(sunny))
+
+
+def t_shade_older_own_tables():
+    m = _rest_model(compat_N=40, frail_share=0.5, thermal_on=True, route_sun_on=True, route_sun_beta=1.2,
+                    route_sun_beta_older=0.8, bench_choice_on=True, rest_zone_count=4)
+    old = next(p for p in m.players if p.frail)
+    reg = next(p for p in m.players if not p.frail and not p.aided)
+    assert m.route_older is not None
+    assert m.route_tables(old) is m.route_older and m.route_tables(reg)[0] is m.rest_next_hop
+    m2 = _rest_model(compat_N=20, thermal_on=True, route_sun_on=True, route_sun_beta=1.2)
+    assert m2.route_older is None                    # β starszych = β wszystkich
+
+
+def t_shade_no_sun_no_cost():
+    """Bez słońca (UTCI słońce = cień, np. wieczór) T5 nie działa."""
+    m = _rest_model(compat_N=20, thermal_on=True, thermal_sun_gain=0.0, route_sun_on=True, route_sun_beta=2.0)
+    assert not m.thermal.sun_up() and m.route_cost is None
+    a = next(iter(m.network.adj))
+    b = next(iter(m.network.adj[a]))
+    assert m.thermal.walk_logit(m.players[0], a, b) == 0.0
+
+
+def t_shade_dwell_mult():
+    m = _rest_model(compat_N=20, thermal_on=True, dwell_shade_on=True, dwell_shade_max=3.0)
+    th = m.thermal
+    p = m.players[0]
+    p.th_t50, th.t_air = 20.0, 30.0                 # chce cienia
+    p.frail = p.aided = False
+    th._sun[-1] = (0.0, 0.0)
+    assert abs(th.dwell_mult(p, -1) - 3.0) < 1e-12
+    p.frail = True                                  # starsi: optimum 60% cienia (Li 2024)
+    assert abs(th.dwell_mult(p, -1) - (1 + 2 * (1 - 0.4 / 0.6))) < 1e-12
+    th._sun[-1] = (0.4, 0.4)
+    assert abs(th.dwell_mult(p, -1) - 3.0) < 1e-12
+    p.th_t50 = 35.0                                 # chce słońca: komfort = udział słońca
+    assert abs(th.dwell_mult(p, -1) - (1 + 2 * 0.4)) < 1e-12
+
+
+def t_shade_dwell_longer():
+    kw = dict(compat_N=80, thermal_on=True, thermal_t_air=32.0, end_cycle=800, thermal_full_day=False,
+              rest_zone_count=6, shade_export=True)
+    a = _rest_model(**kw)
+    b = _rest_model(dwell_shade_on=True, dwell_shade_max=3.0, **kw)
+    for m in (a, b):
+        while m.cycle <= m.p.end_cycle:
+            m.step()
+    ra = sum(p.rest_cycles for p in a.players) / max(1, sum(p.rest_bouts_n for p in a.players))
+    rb = sum(p.rest_cycles for p in b.players) / max(1, sum(p.rest_bouts_n for p in b.players))
+    assert sum(p.sh_extra_sum for p in b.players) > 0 and rb > ra, (ra, rb)
+    assert b.shade_rows and all(len(r) == len(SHADE_HEADER) for r in b.shade_rows)
+    assert all(r[8] == "n/a" for r in a.shade_rows)  # bez T6: brak mnożnika
 
 
 TESTS = [(name[2:], fn) for name, fn in sorted(globals().items()) if name.startswith("t_") and callable(fn)]
