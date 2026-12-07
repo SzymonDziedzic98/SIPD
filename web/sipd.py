@@ -271,6 +271,20 @@ DEFAULTS = {
     "visit_pool_population": 0,         # mieszkańcy < 65 lat w izochronie 1200 m; 0 = wg visit_park
     "visit_pool_population_older": 0,   # mieszkańcy 65+ w izochronie 900 m (spis 2021); 0 = wg visit_park
     "visit_pool_headroom": 1.25,        # zapas puli na dni cieplejsze od typowego (M_w > 1); koszt: osoby, które dziś nie idą
+    # R5 (S 7.12.2026, przegląd ABM, Picascia & Mitchell 2022 Health & Place 73:102729): tolerancja składu odwiedzających.
+    # Jednostka z grupy wrażliwej (visit_social_groups) ma tolerancję t_i ~ N(mu, sd): największy udział „innych” (inna
+    # wartość visit_social_attr) wśród obecnych w parku, jaki akceptuje. Przy wyjściu porównuje średni udział innych w czasie
+    # wizyty z t_i: powyżej → mnożnik skłonności m_i × (1 − a_down), inaczej m_i × (1 + a_up), m_i w [m_min, 1]
+    # (powrót do skalibrowanej skłonności, nie ponad nią; u Picascii bez górnej granicy). λ_i i p puli × m_i.
+    # Działa w następnych wejściach tego dnia i w kolejnych dniach (przebiegi wielodniowe, W-e). Wymaga visit_mode = agent.
+    "visit_social_on": False,
+    "visit_social_attr": "age",         # "age" = profil wizyty (regular / older / youth) | "sex" = F / M (wymaga sex_on)
+    "visit_social_groups": ["older"],   # wartości atrybutu jednostek wrażliwych (age: regular/older/youth; sex: F/M)
+    "visit_social_tol_mu": 0.5,         # Picascia: średnia t 0,3–0,7 (wrażliwość), sd 0,05
+    "visit_social_tol_sd": 0.05,
+    "visit_social_a_down": 0.25,        # Picascia a = 0,25
+    "visit_social_a_up": 0.25,
+    "visit_social_m_min": 0.05,
     # --- Moduł 6: ruch z wejściami i celami (movement_mode = "destinations"; domyślnie wyłączony) ---
     # agent wchodzi wejściem, idzie najkrótszą drogą do kolejnych celów, zostaje w każdym na chwilę,
     # potem idzie do najbliższego wejścia i wychodzi (z bankiem: do banku; bez banku: wraca innym wejściem)
@@ -516,6 +530,10 @@ GUI_PARAMETERS = [
         ("visit_pool_population", "Mieszkańcy < 65 w 1200 m (0 = wg parku)"),
         ("visit_pool_population_older", "Mieszkańcy 65+ w 900 m (0 = wg parku)"),
         ("visit_pool_headroom", "Zapas puli (pogoda)"),
+        ("visit_social_on", "R5: tolerancja składu odwiedzających"),
+        ("visit_social_attr", "R5: atrybut (age / sex)"),
+        ("visit_social_tol_mu", "R5: średnia tolerancja t"),
+        ("visit_social_a_down", "R5: spadek skłonności po przekroczeniu"),
     ]),
     ("Moduł 6 – wejścia i cele ruchu", [
         ("movement_mode", "Tryb ruchu (default / destinations)"),
@@ -1257,6 +1275,10 @@ class Player:
         self.visit_no = 0
         # Moduł 5c (bez wpływu na nic przy visit_mode = pool)
         self.visit_a = 1.0            # skłonność a_i
+        self.visit_m = 1.0            # R5: mnożnik skłonności z oceny składu odwiedzających
+        self.visit_tol = -1.0         # R5: tolerancja t_i (−1 = jednostka niewrażliwa)
+        self.soc_sum = 0.0            # R5: suma udziału „innych” w cyklach bieżącej wizyty
+        self.soc_n = 0
         self.youth = False            # dziecko przychodzące samo
         self.day_park = 0             # cykle w parku dziś (jednostka: lider albo sam)
         self.day_walk = 0             # cykle marszu w parku dziś
@@ -2199,6 +2221,8 @@ class Model:
         self.visit_pool_q = {}        # W-t a: (profil, z dzieckiem) -> p pójścia dziś
         self.visit_pool_cdf = {}      # W-t a: (profil, z dzieckiem) -> dystrybuanta pory wejścia (koszyki 40 cykli)
         self.visit_rows = []          # visit_results.csv
+        self.visit_social_rows = []   # visit_social_results.csv (R5)
+        self.visit_social = None      # R5: statystyki (None = wyłączony)
 
         P = self.p
         if geojson is None and P.network_file:
@@ -2790,6 +2814,8 @@ class Model:
             raise ModelError("visit_mode: pool / agent, nie %s" % P.visit_mode)
         if P.visit_mode == "agent" and not P.visit_profile_on:
             raise ModelError("Moduł 5c (visit_mode = agent) wymaga visit_profile_on = true (tabele godzin i miesięcy).")
+        if P.visit_social_on and P.visit_mode != "agent":
+            raise ModelError("R5 (visit_social_on) wymaga visit_mode = agent (Moduł 5c).")
         self.bank_rng = random.Random(zlib.crc32(("bank-%d" % self.seed).encode()))
         if P.real_env and not P.well_mixed:
             comp = self.network.largest_component() if P.network_cleanup else [v for v in self.network.adj
@@ -2978,6 +3004,9 @@ class Model:
         for p in units:                            # W-d: a_i lognormalny, średnia 1
             p.visit_a = math.exp(sig * rng.gauss(0.0, 1.0) - sig * sig / 2.0) if sig > 0 else 1.0
         self.visit_units = units
+        self.visit_social = None
+        if P.visit_social_on:
+            self._setup_visit_social(units)
         self._vf, self._vm = {}, {}
         size = {g: 0 for g in self.VISIT_PROFILES}
         for p in units:
@@ -3062,6 +3091,8 @@ class Model:
         else:
             f = self._visit_fcache(g, cycle)
         lam = self.visit_lam0[g] * p.visit_a * f
+        if p.visit_m != 1.0:                       # R5: mnożnik po ocenie składu (1 przy wyłączonym)
+            lam *= p.visit_m
         if P.sex_on and p.sex == "F":
             lam *= P.visit_sex_factor_female
         return lam
@@ -3081,6 +3112,14 @@ class Model:
         h = int(t) % 24
         cs = P.cycle_seconds / 60.0
         cap_stay = P.visit_cap_stay_min / cs
+        soc = self.visit_social
+        if soc is not None:                        # R5: skład obecnych (osoby) wg atrybutu, stan sprzed ruchu
+            comp = {}
+            for p in self.visit_units:
+                if p.in_park:
+                    v = self._visit_social_value(p)
+                    comp[v] = comp.get(v, 0) + 1 + len(p.grp_adults)
+            tot = sum(comp.values())
         for p in self.visit_units:
             g = self.visit_profile(p)
             st = self.visit_stat[g]
@@ -3090,6 +3129,12 @@ class Model:
                 p.day_park += 1
                 if not p.resting:
                     p.day_walk += 1
+                if soc is not None and p.visit_tol >= 0:   # R5: udział innych wśród pozostałych obecnych
+                    own = 1 + len(p.grp_adults)
+                    rest = tot - own
+                    if rest > 0:
+                        p.soc_sum += (tot - comp.get(self._visit_social_value(p), 0)) / rest
+                        p.soc_n += 1
                 st["visit_cycles"] += 1
                 leave = False
                 if P.visit_cap_on:
@@ -3107,6 +3152,8 @@ class Model:
                     leave = rng.random() < 1.0 - math.exp(-self._visit_mucache(g, self.cycle))
                 if leave and P.visit_pool:         # W-t a: jedna wizyta na dzień
                     p.done_today = True
+                if leave and soc is not None and p.visit_tol >= 0:
+                    self._visit_social_judge(p, g)
                 if leave:
                     if self.dest_hops is not None:
                         p.wants_exit, p.dwell_left, p.exit_start = True, 0, self.cycle
@@ -3131,6 +3178,48 @@ class Model:
             st["hour_present"][h] += cnt[g]
             st["hour_samples"][h] += 1
 
+    def _visit_social_value(self, p):
+        """R5: wartość atrybutu jednostki (profil wizyty albo płeć lidera)."""
+        return self.visit_profile(p) if self.p.visit_social_attr == "age" else p.sex
+
+    def _setup_visit_social(self, units):
+        """R5: walidacja i tolerancje t_i jednostek wrażliwych (osobny generator: reszta przebiegu bez zmian)."""
+        P = self.p
+        if P.visit_mode != "agent":
+            raise ModelError("R5 (visit_social_on) wymaga visit_mode = agent (Moduł 5c).")
+        if P.visit_social_attr not in ("age", "sex"):
+            raise ModelError("visit_social_attr: age / sex, nie %s" % P.visit_social_attr)
+        if P.visit_social_attr == "sex" and not P.sex_on:
+            raise ModelError("visit_social_attr = sex wymaga sex_on.")
+        allowed = self.VISIT_PROFILES if P.visit_social_attr == "age" else ("F", "M")
+        if not P.visit_social_groups or any(v not in allowed for v in P.visit_social_groups):
+            raise ModelError("visit_social_groups: niepusta lista z %s" % " / ".join(allowed))
+        if not (P.visit_social_tol_sd >= 0 and 0.0 <= P.visit_social_a_down < 1.0 and P.visit_social_a_up >= 0
+                and 0.0 < P.visit_social_m_min <= 1.0):
+            raise ModelError("R5: tol_sd >= 0, a_down w [0, 1), a_up >= 0, m_min w (0, 1].")
+        rng = random.Random(zlib.crc32(("visit-social-%d" % self.seed).encode()))
+        self.visit_social = {g: {"units": 0, "judged": 0, "over": 0, "share_sum": 0.0} for g in self.VISIT_PROFILES}
+        for p in units:
+            if self._visit_social_value(p) in P.visit_social_groups:
+                p.visit_tol = min(1.0, max(0.0, rng.gauss(P.visit_social_tol_mu, P.visit_social_tol_sd)))
+                self.visit_social[self.visit_profile(p)]["units"] += 1
+
+    def _visit_social_judge(self, p, g):
+        """R5: ocena wizyty przy wyjściu: średni udział innych > t_i → m_i × (1 − a_down), inaczej × (1 + a_up)."""
+        P = self.p
+        if p.soc_n == 0:
+            return
+        share = p.soc_sum / p.soc_n
+        p.soc_sum, p.soc_n = 0.0, 0
+        st = self.visit_social[g]
+        st["judged"] += 1
+        st["share_sum"] += share
+        if share > p.visit_tol:
+            st["over"] += 1
+            p.visit_m = max(P.visit_social_m_min, p.visit_m * (1.0 - P.visit_social_a_down))
+        else:
+            p.visit_m = min(1.0, p.visit_m * (1.0 + P.visit_social_a_up))
+
     def _reflex_export_visit(self):
         """visit_results.csv: wiersz = profil (regular / older / youth) × przebieg."""
         P = self.p
@@ -3150,6 +3239,16 @@ class Model:
                                     P.visit_propensity_sigma, P.visit_day_type, P.visit_older_share,
                                     P.visit_child_alone_share, P.visit_heat_stay_on, P.dark_visit_on, P.dark_d,
                                     P.visit_cap_on, P.thermal_month, P.thermal_scenario])
+            soc = self.visit_social
+            if soc is not None and soc[g]["units"]:  # R5: osobny plik (kolumny visit_results.csv bez zmian)
+                us = [q for q in self.visit_units if q.visit_tol >= 0 and self.visit_profile(q) == g]
+                self.visit_social_rows.append([P.variant_name, self.seed, g, P.visit_social_attr, soc[g]["units"],
+                                               soc[g]["judged"], soc[g]["over"] / max(1, soc[g]["judged"]),
+                                               soc[g]["share_sum"] / max(1, soc[g]["judged"]),
+                                               sum(q.visit_m for q in us) / len(us),
+                                               sum(1 for q in us if q.visit_m < 1.0) / len(us),
+                                               P.visit_social_tol_mu, P.visit_social_tol_sd, P.visit_social_a_down,
+                                               P.visit_social_a_up, P.visit_social_m_min])
 
     def _bank_leave(self, p):
         p.in_park = False
@@ -3830,7 +3929,7 @@ class Model:
             self.visit_pool_cdf[key] = cdf
             self.visit_pool_q[key] = min(1.0, (acc / sum(f_now) if sum(f_now) > 0 else 0.0) / P.visit_pool_headroom)
         cdf, q = self.visit_pool_cdf[key], self.visit_pool_q[key]
-        if cdf[-1] > 0 and rng.random() < q:
+        if cdf[-1] > 0 and rng.random() < q * p.visit_m:   # R5: × m_i (1 przy wyłączonym)
             u = rng.random() * cdf[-1]
             b = next(i for i, x in enumerate(cdf) if x > u)
             p.visit_entry = b * 40 + int(rng.random() * 40)
@@ -4364,7 +4463,12 @@ GROUP_HEADER = ["variant_name", "seed", "unit_type", "n_units", "n_persons", "n_
                 "group_size_shares", "group_speed_penalty", "child_share", "speed_factor_child",
                 "fatigue_factor_child"]
 
+VISIT_SOCIAL_HEADER = ["variant_name", "seed", "profile", "visit_social_attr", "sensitive_units", "visits_judged",
+                       "share_visits_over_tolerance", "mean_other_share_seen", "mean_propensity_mult_end",
+                       "share_units_mult_below_1", "tol_mu", "tol_sd", "a_down", "a_up", "m_min"]
+
 CSV_HEADERS = {
+    "visit_social_results.csv": VISIT_SOCIAL_HEADER,
     "groups_results.csv": GROUP_HEADER,
     "sex_results.csv": SEX_HEADER,
     "visit_results.csv": VISIT_HEADER,
@@ -4619,6 +4723,7 @@ class BatchRun:
         self.group_rows = []
         self.sex_rows = []
         self.visit_rows = []
+        self.visit_social_rows = []
         self.done = 0
         self.current = None
 
@@ -4659,6 +4764,7 @@ class BatchRun:
                 self.group_rows += m.group_rows
                 self.sex_rows += m.sex_rows
                 self.visit_rows += m.visit_rows
+                self.visit_social_rows += m.visit_social_rows
                 self.done += 1
                 self.current = None
         return self.done >= len(self.jobs)
@@ -4676,7 +4782,7 @@ BATCH_OUTPUTS = [("ablation_results.csv", "ablation_rows"), ("regression_fingerp
                  ("family_timeseries.csv", "family_rows"), ("profiles_results.csv", "profile_rows"),
                  ("bench_results.csv", "bench_rows"), ("thermal_results.csv", "thermal_rows"),
                  ("groups_results.csv", "group_rows"), ("sex_results.csv", "sex_rows"),
-                 ("visit_results.csv", "visit_rows")]
+                 ("visit_results.csv", "visit_rows"), ("visit_social_results.csv", "visit_social_rows")]
 
 
 def batch_outputs(b):
@@ -6702,6 +6808,62 @@ def t_visit_pool_isochrone_size_and_older_share():
         except ModelError:
             continue
         raise AssertionError("W-t: niepoprawne parametry przyjęte: %s" % bad)
+
+
+def t_visit_social_neutral_is_inert():
+    # R5 z a_down = a_up = 0: ocena składu liczona, ale przebieg identyczny jak bez R5 (osobny generator tolerancji)
+    kw = dict(rest_on=True, frail_share=0.3, bank_mean_stay=100, end_cycle=1500, thermal_full_day=False)
+    a = _visit_model(**kw)
+    b = _visit_model(visit_social_on=True, visit_social_a_down=0.0, visit_social_a_up=0.0, **kw)
+    a.run(1500); b.run(1500)
+    assert a.bank_metrics() == b.bank_metrics() and a.visit_social is None
+    assert b.visit_social["older"]["units"] > 0 and b.visit_social["older"]["judged"] > 0
+    assert all(p.visit_m == 1.0 for p in b.visit_units)
+
+
+def t_visit_social_judge_rule():
+    # R5: udział innych > t → m × 0,75; ≤ t → m × 1,25 do 1; dolna granica m_min
+    m = _visit_model(visit_social_on=True, rest_on=True, frail_share=0.3, end_cycle=10, thermal_full_day=False)
+    p = next(q for q in m.visit_units if q.visit_tol >= 0)
+    assert m.visit_profile(p) == "older"
+    p.visit_tol, p.visit_m = 0.5, 1.0
+    p.soc_sum, p.soc_n = 1.2, 2                    # średnio 0,6 > 0,5
+    m._visit_social_judge(p, "older")
+    assert abs(p.visit_m - 0.75) < 1e-12 and p.soc_n == 0
+    p.soc_sum, p.soc_n = 0.8, 2                    # 0,4 ≤ 0,5
+    m._visit_social_judge(p, "older")
+    assert abs(p.visit_m - 0.9375) < 1e-12
+    m._visit_social_judge(p, "older")              # brak próbek: bez zmiany
+    assert abs(p.visit_m - 0.9375) < 1e-12
+    p.soc_sum, p.soc_n = 0.4, 1
+    m._visit_social_judge(p, "older")
+    assert p.visit_m == 1.0
+    for _ in range(40):
+        p.soc_sum, p.soc_n = 1.0, 1
+        m._visit_social_judge(p, "older")
+    assert p.visit_m == m.p.visit_social_m_min
+    assert all(q.visit_tol < 0 for q in m.visit_units if m.visit_profile(q) != "older")
+    for bad in (dict(visit_mode="pool"), dict(visit_social_attr="x"), dict(visit_social_attr="sex"),
+                dict(visit_social_groups=["x"]), dict(visit_social_a_down=1.0), dict(visit_social_m_min=0.0)):
+        try:
+            _visit_model(**dict(dict(visit_social_on=True, rest_on=True, frail_share=0.3, end_cycle=10,
+                                     thermal_full_day=False), **bad))
+        except ModelError:
+            continue
+        raise AssertionError("R5: niepoprawne parametry przyjęte: %s" % bad)
+
+
+def t_visit_social_barrier_lowers_older_entries():
+    # R5 przy t = 0 (każda wizyta ponad tolerancją): starsi wracają rzadziej, pozostali bez zmiany reguły
+    kw = dict(rest_on=True, frail_share=0.3, bank_mean_stay=60, end_cycle=3000, thermal_full_day=False,
+              visit_cap_on=False)
+    a = _visit_model(**kw)
+    b = _visit_model(visit_social_on=True, visit_social_tol_mu=0.0, visit_social_tol_sd=0.0, **kw)
+    a.run(3000); b.run(3000)
+    ea = a.visit_stat["older"]["entries"] / a.visit_stat["older"]["units"]
+    eb = b.visit_stat["older"]["entries"] / b.visit_stat["older"]["units"]
+    assert eb < 0.9 * ea, (ea, eb)
+    assert b.visit_social["older"]["over"] == b.visit_social["older"]["judged"] > 0
 
 
 def t_visit_pool_one_visit_per_day():
