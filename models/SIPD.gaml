@@ -522,6 +522,15 @@ global {
 	float att_stop_min_s <- 30.0;
 	float att_stop_max_s <- 60.0;
 	bool env_export <- false;              // env_results.csv
+	// --- R4: prospect-refuge w wyborze ławki (Chun 2019; domyślnie wyłączony; jak Model._pr_zones w porcie) ---
+	// pole pr (0–1, percentyl PRv w parku) ławek w rest_zone_file; PRv = max linia widoku 120° / min 240° (depthmapX)
+	bool pr_on <- false;
+	float pr_w <- 0.5;                     // waga ławki × (1 + pr_w · pr) [założenie]
+	float pr_default <- 0.5;               // ławka bez pola pr
+	float pr_bench_m <- 30.0;              // metry drogi za jednostkę log-wagi [założenie]
+	bool pr_export <- false;               // pr_results.csv
+	map<int, float> pr_zone <- [];         // węzeł strefy -> średnie pr ławek
+	bool pr_active <- false;
 	bool env_active <- false;
 	map<int, float> env_zone_L <- [];      // węzeł strefy -> średni LDWN ławek
 	map<int, list<float>> env_zone_att <- [];   // węzeł strefy -> średnie s_typ (water, fountain, view, artwork, playground)
@@ -867,7 +876,8 @@ global {
 			rest_hop <- next_hop_to(rest_zones, map<string, bool>([]));
 			rest_active <- true;
 			if bench_choice_on or (thermal_on and bench_thermal_w > 0)   // 4c albo 4b (T1)
-				or (noise_on and noise_beta_bench > 0) or (att_on and att_w > 0) { do setup_benches(); }   // albo 9 (N1, R1)
+				or (noise_on and noise_beta_bench > 0) or (att_on and att_w > 0)   // albo 9 (N1, R1)
+				or (pr_on and pr_w > 0) { do setup_benches(); }                    // albo R4
 			ask player {
 				if aided_share = 0.0 {
 					frail <- flip(frail_share);                    // jak dotąd: ta sama sekwencja losowań
@@ -1049,6 +1059,33 @@ global {
 			+ (carer ? att_a_playground_carer : att_a_playground) * s[4];
 	}
 
+	// R4: średnie pr ławek przy węźle strefy (jak Model._pr_zones)
+	action setup_pr {
+		if !real_env or well_mixed or !rest_on or rest_zone_file = "" {
+			error "R4 (pr_on) wymaga sieci ścieżek, rest_on i rest_zone_file z polem pr ławek.";
+		}
+		if pr_w < 0 or pr_default < 0 or pr_default > 1 { error "R4: pr_w >= 0 i 0 <= pr_default <= 1."; }
+		pr_zone <- [];
+		map<int, list<float>> acc <- [];
+		list<point> pool <- network_cleanup ? placement_vertices : nodes;
+		bool any_pr <- false;
+		loop g over: file(rest_zone_file).contents {
+			geometry gg <- geometry(g);
+			int v <- node_idx[pool closest_to gg.location];
+			float x <- pr_default;
+			if (gg get "pr") != nil { x <- float(gg get "pr"); any_pr <- true; }
+			list<float> a <- acc contains_key v ? acc[v] : [0.0, 0.0];
+			acc[v] <- [a[0] + x, a[1] + 1];
+		}
+		loop v over: acc.keys { pr_zone[v] <- acc[v][0] / acc[v][1]; }
+		if !any_pr { write "OSTRZEŻENIE: R4 – plik ławek bez pola pr; wszystkie ławki = pr_default."; }
+		pr_active <- true;
+	}
+
+	float pr_bench_cost (int z) {
+		return - pr_bench_m * ln(1.0 + pr_w * (pr_zone contains_key z ? pr_zone[z] : pr_default));
+	}
+
 	// N1 + R1 jako metry drogi: env_bench_m × (−ln waga)
 	float env_bench_cost (bool older, bool carer, int z) {
 		float c <- 0.0;
@@ -1072,6 +1109,23 @@ global {
 		if air_on { f <- f * (air_mode = "table" ? env_air[hour] : air_mullan[air_class]); }
 		if noise_on and noise_visit_beta > 0 { f <- f * exp(-noise_visit_beta * max(0.0, env_park_L - noise_l0)); }
 		return f;
+	}
+
+	// pr_results.csv: wiersz = profil wieku × przebieg (jak _reflex_export_pr)
+	reflex export_pr when: pr_export and pr_active and cycle = end_cycle {
+		loop g over: ["regular", "frail", "aided"] {
+			list<player> ps <- g = "regular" ? player where (!each.frail and !each.aided)
+				: (g = "frail" ? player where each.frail : player where each.aided);
+			int n <- length(ps);
+			if n > 0 {
+				int r <- sum(ps collect each.pr_rest_n);
+				save [variant_name, seed, g, n, r / n,
+					r > 0 ? string(sum(ps collect each.pr_rest_sum) / r) : "n/a",
+					r > 0 ? string(sum(ps collect each.pr_rest_hi) / r) : "n/a",
+					length(pr_zone), pr_w, pr_default, pr_bench_m]
+					to: "../results/pr_results.csv" rewrite: false format: "csv" header: false;
+			}
+		}
 	}
 
 	// env_results.csv: wiersz = profil wieku × przebieg (jak _reflex_export_env)
@@ -2788,6 +2842,7 @@ Aktualnie : T=" + payoff_T + " R=" + payoff_R + " P=" + payoff_P + " S=" + payof
 		if rest_on { do setup_rest_zones(); }
 		if thermal_on { do setup_thermal(); }
 		if noise_on or att_on or att_stop_on or air_on { do setup_env(); }
+		if pr_on { do setup_pr(); }
 		if bank_on {
 			do setup_bank();
 			create bank_keeper;
@@ -3142,6 +3197,9 @@ species player skills: [moving] {
 	int m9_stop_left <- 0;                 // R3: cykle postoju przy atraktorze
 	int m9_stops <- 0;
 	int m9_rest_n <- 0;
+	int pr_rest_n <- 0;                      // R4: odpoczynki, suma pr, z pr >= 0,75
+	float pr_rest_sum <- 0.0;
+	int pr_rest_hi <- 0;
 	float m9_rest_L <- 0.0;
 	int m9_rest_55 <- 0;
 	int m9_rest_65 <- 0;
@@ -3729,6 +3787,13 @@ species player skills: [moving] {
 				th_seeking <- false;
 			}
 			if env_active { do m9_on_rest(node_idx[current_node]); }
+			if pr_active {                       // R4: licznik pr ławki odpoczynku
+				int zz <- node_idx[current_node];
+				float x <- world.pr_zone contains_key zz ? world.pr_zone[zz] : pr_default;
+				pr_rest_n <- pr_rest_n + 1;
+				pr_rest_sum <- pr_rest_sum + x;
+				if x >= 0.75 { pr_rest_hi <- pr_rest_hi + 1; }
+			}
 			resting <- true;
 			rest_cycles <- rest_cycles + 1;
 			rest_bouts_n <- rest_bouts_n + 1;
@@ -3873,6 +3938,7 @@ species player skills: [moving] {
 						cost <- cost - th_det * (th_t_air > dec_t50 ? 1.0 - sun : sun);   // = th_match(z) decydującego
 					}
 					if env_active { cost <- cost + world.env_bench_cost(dec.frail or dec.aided, !empty(ch_energy), z); }   // Moduł 9: N1, R1, R2
+					if pr_active { cost <- cost + world.pr_bench_cost(z); }   // R4: prospect-refuge
 					if best < 0 or cost < best_cost { best <- i; best_cost <- cost; }
 				}
 			}
@@ -4501,6 +4567,11 @@ experiment PD type: gui {
 	parameter "Krótki postój przy atraktorze" var: att_stop_on category: "Moduł 9 – hałas, powietrze, atraktory";
 	parameter "p postoju" var: att_stop_p min: 0.0 max: 1.0 category: "Moduł 9 – hałas, powietrze, atraktory";
 	parameter "Eksport env_results.csv" var: env_export category: "Moduł 9 – hałas, powietrze, atraktory";
+	parameter "Prospect-refuge w wyborze ławki" var: pr_on category: "R4 – prospect-refuge ławki";
+	parameter "Waga PR" var: pr_w min: 0.0 category: "R4 – prospect-refuge ławki";
+	parameter "PR ławki bez danych" var: pr_default min: 0.0 max: 1.0 category: "R4 – prospect-refuge ławki";
+	parameter "Metry drogi za log-wagę PR" var: pr_bench_m min: 0.0 category: "R4 – prospect-refuge ławki";
+	parameter "Eksport pr_results.csv" var: pr_export category: "R4 – prospect-refuge ławki";
 	parameter "Grupy i dzieci" var: group_on category: "Moduł 7 – grupy i dzieci";
 	parameter "Udział jednostek 1–5 osób" var: group_size_shares category: "Moduł 7 – grupy i dzieci";
 	parameter "Spadek prędkości na osobę w grupie" var: group_speed_penalty min: 0.0 category: "Moduł 7 – grupy i dzieci";

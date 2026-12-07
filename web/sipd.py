@@ -356,6 +356,14 @@ DEFAULTS = {
     "att_stop_p": 0.1,                 # p postoju na atraktor w odległości <= 10 m od odcinka
     "att_stop_min_s": 30.0, "att_stop_max_s": 60.0,
     "env_export": False,               # env_results.csv
+    # --- R4: prospect-refuge w wyborze ławki (Chun 2019; przegląd ABM 2026-12-07; domyślnie wyłączony) ---
+    # dane: pole pr (0–1, percentyl PRv w parku) ławek w rest_zone_file; PRv = najdłuższa linia widoku w polu
+    # 120° przed ławką / najkrótsza w pozostałych 240° (depthmapX, maska przeszkód z LiDAR GUGiK 2025)
+    "pr_on": False,
+    "pr_w": 0.5,                       # waga ławki × (1 + pr_w · pr) [założenie, jak att_w]; wrażliwość 0–1
+    "pr_default": 0.5,                 # ławka bez pola pr (mediana parku)
+    "pr_bench_m": 30.0,                # metry drogi za jednostkę log-wagi (jak env_bench_m) [założenie]
+    "pr_export": False,                # pr_results.csv
     # ile cykli para nie może zagrać ponownie (życie agenta game w PD.gaml = 10); 0 = bez blokady
     "pair_cooldown": 10,
     "kin_export": False,               # family_timeseries.csv
@@ -594,6 +602,11 @@ GUI_PARAMETERS = [
         ("att_older_mult", "Starsi: woda i widok ×"),
         ("att_stop_on", "Krótki postój przy atraktorze"), ("att_stop_p", "p postoju"),
         ("env_export", "Eksport env_results.csv"),
+    ]),
+    ("R4 – prospect-refuge ławki", [
+        ("pr_on", "Prospect-refuge w wyborze ławki"), ("pr_w", "Waga PR"),
+        ("pr_default", "PR ławki bez danych"), ("pr_bench_m", "Metry drogi za log-wagę PR"),
+        ("pr_export", "Eksport pr_results.csv"),
     ]),
     ("Diagnostyka", [
         ("timeseries_export", "Eksport szeregów czasowych"),
@@ -1268,6 +1281,8 @@ class Player:
         self.env_stop_left = 0        # R3: cykle postoju przy atraktorze
         self.env_stops = 0
         self.env_rest_n = 0           # odpoczynki: liczba, suma L, ≥55, ≥65, suma r, suma A, z atraktorem
+        self.pr_rest_n = self.pr_rest_hi = 0   # R4: odpoczynki, suma pr, z pr >= 0,75
+        self.pr_rest_sum = 0.0
         self.env_rest_L = 0.0
         self.env_rest_55 = self.env_rest_65 = 0
         self.env_rest_r = 0.0
@@ -1885,6 +1900,11 @@ class Player:
                 self.th_seeking = False
             if m.env is not None:
                 m.env.on_rest(self, self, self.current_node)
+            if m.pr_zone is not None:         # R4: licznik pr ławki odpoczynku
+                x = m.pr_zone.get(self.current_node, P.pr_default)
+                self.pr_rest_n += 1
+                self.pr_rest_sum += x
+                self.pr_rest_hi += x >= 0.75
             self.resting = True
             self.rest_cycles += 1
             self.rest_bouts_n += 1
@@ -2388,7 +2408,9 @@ class Model:
         self.thermal = None           # Moduł 4b (ThermalEnv), tylko przy thermal_on i rest_on
         self.thermal_rows = []        # thermal_results.csv
         self.env = None               # Moduł 9 (EnvMod), przy noise_on / att_on / air_on
+        self.pr_zone = None           # R4: węzeł strefy -> średnie pr ławek (przy pr_on)
         self.env_rows = []            # env_results.csv
+        self.pr_rows = []             # pr_results.csv
         self.rest_games = self.rest_bouts = 0
         self.bench_hops = None        # Moduł 4c: strefa -> {węzeł: następny węzeł w stronę tej strefy}
         self.bench_dist = None        # strefa -> {węzeł: odległość po sieci}
@@ -2512,6 +2534,8 @@ class Model:
             self.thermal = ThermalEnv(self)
         if P.noise_on or P.att_on or P.att_stop_on or P.air_on:
             self.env = EnvMod(self)
+        if P.pr_on:
+            self.pr_zone = self._pr_zones()
         if P.bank_on:
             self._setup_bank()
         if (P.thermal_on or (P.bank_on and P.visit_profile_on)) and P.thermal_full_day:
@@ -2649,7 +2673,8 @@ class Model:
         self.rest_zone_set = frozenset(zones)
         self.rest_next_hop = self._next_hop_to(zones)
         if (P.bench_choice_on or (P.thermal_on and P.bench_thermal_w > 0)   # 4c albo 4b (T1)
-                or (P.noise_on and P.noise_beta_bench > 0) or (P.att_on and P.att_w > 0)):   # albo 9 (N1, R1)
+                or (P.noise_on and P.noise_beta_bench > 0) or (P.att_on and P.att_w > 0)    # albo 9 (N1, R1)
+                or (P.pr_on and P.pr_w > 0)):                                              # albo R4
             self._setup_benches(zones)
         for p in self.players:
             u = rng.random()                                      # jedno losowanie profilu (jak dotąd)
@@ -3367,6 +3392,19 @@ class Model:
                                   P.air_mode, P.air_class, P.att_on, P.att_w, P.att_older_mult, P.att_stop_on,
                                   P.att_stop_p, P.thermal_month])
 
+    def _reflex_export_pr(self):
+        """pr_results.csv: wiersz = profil wieku × przebieg (R4)."""
+        P = self.p
+        for g in ("regular", "frail", "aided"):
+            ps = [p for p in self.players if p.profile() == g]
+            if not ps:
+                continue
+            n, r = len(ps), sum(p.pr_rest_n for p in ps)
+            self.pr_rows.append([P.variant_name, self.seed, g, n, r / n,
+                                 (sum(p.pr_rest_sum for p in ps) / r if r else "n/a"),
+                                 (sum(p.pr_rest_hi for p in ps) / r if r else "n/a"),
+                                 len(self.pr_zone), P.pr_w, P.pr_default, P.pr_bench_m])
+
     def _reflex_export_visit(self):
         """visit_results.csv: wiersz = profil (regular / older / youth) × przebieg."""
         P = self.p
@@ -3549,9 +3587,38 @@ class Model:
                 cost -= th_det * th.match(dec, z)
             if self.env is not None:         # Moduł 9: hałas (N1) i atraktory (R1, R2)
                 cost += self.env.bench_cost(dec, p, z)
+            if self.pr_zone is not None:     # R4: prospect-refuge, waga × (1 + pr_w · pr)
+                cost -= P.pr_bench_m * math.log(1.0 + P.pr_w * self.pr_zone.get(z, P.pr_default))
             if best is None or cost < best_cost:
                 best, best_cost = z, cost
         return best
+
+    def _pr_zones(self):
+        """R4: średnie pole pr (0–1) ławek przy węźle strefy z rest_zone_file (jak EnvMod._zones)."""
+        P = self.p
+        if not (P.real_env and not P.well_mixed and P.rest_on and P.rest_zone_file):
+            raise ModelError("R4 (pr_on) wymaga sieci ścieżek, rest_on i rest_zone_file z polem pr ławek.")
+        if P.pr_w < 0 or not (0.0 <= P.pr_default <= 1.0):
+            raise ModelError("R4: pr_w >= 0 i 0 <= pr_default <= 1.")
+        with open(P.rest_zone_file, encoding="utf-8") as f:
+            data = json.load(f)
+        feats = data.get("features", []) if data.get("type") == "FeatureCollection" else [data]
+        acc = {}
+        for ft in feats:
+            g = ft.get("geometry") if ft.get("type") == "Feature" else ft
+            pr = ft.get("properties") or {}
+            if not g or pr.get("layer") in ("roads", "obstacles", "boundary") or g.get("type") != "Point":
+                continue
+            v = self.network.closest_vertex(self.network.to_local(g["coordinates"][0], g["coordinates"][1]),
+                                            largest_only=P.network_cleanup)
+            if v is None:
+                continue
+            a = acc.setdefault(v, [0.0, 0])
+            a[0] += float(pr["pr"]) if pr.get("pr") is not None else P.pr_default
+            a[1] += 1
+        if not any(ft.get("properties", {}).get("pr") is not None for ft in feats):
+            self.warnings.append("OSTRZEŻENIE: R4 – plik ławek bez pola pr; wszystkie ławki = pr_default.")
+        return {v: a[0] / a[1] for v, a in acc.items()}
 
     def bench_can_sit(self, p):
         """Czy agent siada w strefie, w której stoi: przy wyłączonym module zawsze (jak dotąd);
@@ -4366,6 +4433,8 @@ class Model:
             self._reflex_export_visit()
         if P.env_export and self.env is not None and self.cycle == P.end_cycle:
             self._reflex_export_env()
+        if P.pr_export and self.pr_zone is not None and self.cycle == P.end_cycle:
+            self._reflex_export_pr()
         if P.regression_export and self.cycle == P.regression_cycle:
             self._reflex_fingerprint()
         if P.perf_log and self.cycle % P.perf_interval == 0:
@@ -4518,6 +4587,8 @@ ENV_HEADER = ["variant_name", "seed", "profile", "n_agents", "rest_bouts_per_age
               "noise_beta_bench", "noise_beta_path", "noise_recovery_on", "noise_r_min", "noise_l0_shift_older",
               "noise_r_older_female_mult", "noise_visit_beta", "env_bench_m", "air_on", "air_mode", "air_class",
               "att_on", "att_w", "att_older_mult", "att_stop_on", "att_stop_p", "thermal_month"]
+PR_HEADER = ["variant_name", "seed", "profile", "n_agents", "rest_bouts_per_agent", "mean_rest_pr",
+             "share_rests_pr_ge_075", "zones_with_pr", "pr_w", "pr_default", "pr_bench_m"]
 GROUP_HEADER = ["variant_name", "seed", "unit_type", "n_units", "n_persons", "n_children",
                 "mean_unit_speed_factor", "rest_bouts_per_person", "rest_cycle_share", "low_energy_share",
                 "zero_energy_share", "share_rests_with_strangers", "games_per_adult", "repeat_game_share",
@@ -4529,6 +4600,7 @@ CSV_HEADERS = {
     "sex_results.csv": SEX_HEADER,
     "visit_results.csv": VISIT_HEADER,
     "env_results.csv": ENV_HEADER,
+    "pr_results.csv": PR_HEADER,
     "thermal_results.csv": THERMAL_HEADER,
     "profiles_results.csv": PROFILE_HEADER,
     "bench_results.csv": BENCH_HEADER,
@@ -4781,6 +4853,7 @@ class BatchRun:
         self.sex_rows = []
         self.visit_rows = []
         self.env_rows = []
+        self.pr_rows = []
         self.done = 0
         self.current = None
 
@@ -4822,6 +4895,7 @@ class BatchRun:
                 self.sex_rows += m.sex_rows
                 self.visit_rows += m.visit_rows
                 self.env_rows += m.env_rows
+                self.pr_rows += m.pr_rows
                 self.done += 1
                 self.current = None
         return self.done >= len(self.jobs)
@@ -4839,7 +4913,8 @@ BATCH_OUTPUTS = [("ablation_results.csv", "ablation_rows"), ("regression_fingerp
                  ("family_timeseries.csv", "family_rows"), ("profiles_results.csv", "profile_rows"),
                  ("bench_results.csv", "bench_rows"), ("thermal_results.csv", "thermal_rows"),
                  ("groups_results.csv", "group_rows"), ("sex_results.csv", "sex_rows"),
-                 ("visit_results.csv", "visit_rows"), ("env_results.csv", "env_rows")]
+                 ("visit_results.csv", "visit_rows"), ("env_results.csv", "env_rows"),
+                 ("pr_results.csv", "pr_rows")]
 
 
 def batch_outputs(b):
@@ -6959,6 +7034,77 @@ def t_env_air_table():
                    thermal_month=3)
     v = [m.env.visit_mult(h) for h in range(24)]
     assert all(0.9 < x <= 1.0 for x in v) and min(v) < 0.995, v
+
+
+def _pr_bench_file(vals):
+    """Plik ławek Staszica z polem pr = vals(i) (None = bez pola); tymczasowy, do testów R4."""
+    import tempfile
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parki", "srodowisko")
+    with open(os.path.join(d, "park_staszica_lawki_srodowisko.geojson"), encoding="utf-8") as f:
+        g = json.load(f)
+    for i, ft in enumerate(g["features"]):
+        v = vals(i)
+        if v is not None:
+            ft["properties"]["pr"] = v
+    fd, path = tempfile.mkstemp(suffix=".geojson")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(g, f)
+    return path
+
+
+def t_pr_off_is_inert():
+    m = _env_model()
+    assert m.pr_zone is None and m.bench_hops is None
+
+
+def t_pr_data_loaded_and_enables_bench_choice():
+    path = _pr_bench_file(lambda i: (i % 5) / 4.0)
+    try:
+        m = _env_model(pr_on=True, rest_zone_file=path)
+        assert m.pr_zone and all(0.0 <= v <= 1.0 for v in m.pr_zone.values())
+        assert m.bench_hops is not None and set(m.pr_zone) <= set(m.rest_zones)
+        m.run(50)
+    finally:
+        os.remove(path)
+
+
+def t_pr_missing_field_warns_and_uses_default():
+    m = _env_model(pr_on=True, pr_default=0.3)
+    assert all(v == 0.3 for v in m.pr_zone.values())
+    assert any("R4" in w for w in m.warnings)
+
+
+def t_pr_high_weight_picks_refuge_bench():
+    path = _pr_bench_file(lambda i: 1.0 if i == 0 else 0.0)
+    try:
+        m = _env_model(pr_on=True, rest_zone_file=path, pr_w=1.0, pr_bench_m=1e6)
+        z1 = [z for z, v in m.pr_zone.items() if v > 0]
+        assert z1
+        top = max(m.pr_zone[z] for z in z1)
+        for p in m.players[:10]:
+            t = m.bench_target(p)
+            assert t is None or m.pr_zone.get(t) == top, (t, m.pr_zone.get(t))
+    finally:
+        os.remove(path)
+
+
+def t_pr_export_row():
+    path = _pr_bench_file(lambda i: (i % 3) / 2.0)
+    try:
+        m = _env_model(pr_on=True, rest_zone_file=path, pr_export=True, end_cycle=300)
+        m.run(301)
+        assert m.pr_rows and all(len(r) == len(PR_HEADER) for r in m.pr_rows)
+        assert sum(p.pr_rest_n for p in m.players) > 0
+    finally:
+        os.remove(path)
+
+
+def t_pr_requires_bench_file():
+    try:
+        _env_model(pr_on=True, rest_zone_file="")
+    except ModelError:
+        return
+    raise AssertionError("pr_on bez rest_zone_file powinno być zablokowane")
 
 
 TESTS = [(name[2:], fn) for name, fn in sorted(globals().items()) if name.startswith("t_") and callable(fn)]

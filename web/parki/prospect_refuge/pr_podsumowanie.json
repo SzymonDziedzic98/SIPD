@@ -1,0 +1,71 @@
+{
+ "staszica": {
+  "lawki": 30,
+  "odcinki_przeszkod": 15006,
+  "udzial_przeszkod": 0.3005,
+  "pokrycie_lidar": 1.0,
+  "lawki_bez_lidar": 0,
+  "prv_mediana": 11.156,
+  "prv_min": 1.889,
+  "prv_max": 113.535,
+  "kontrola_prospect_max_abs_m": 0.24,
+  "kontrola_refuge_max_abs_m": 0.1
+ },
+ "poludniowy": {
+  "lawki": 165,
+  "odcinki_przeszkod": 81450,
+  "udzial_przeszkod": 0.2681,
+  "pokrycie_lidar": 0.9376,
+  "lawki_bez_lidar": 0,
+  "prv_mediana": 23.377,
+  "prv_min": 1.778,
+  "prv_max": 103.719,
+  "kontrola_prospect_max_abs_m": 42.34,
+  "kontrola_refuge_max_abs_m": 0.1
+ },
+ "grabiszynski": {
+  "lawki": 69,
+  "odcinki_przeszkod": 212506,
+  "udzial_przeszkod": 0.3119,
+  "pokrycie_lidar": 0.9902,
+  "lawki_bez_lidar": 0,
+  "prv_mediana": 29.879,
+  "prv_min": 5.343,
+  "prv_max": 120.787,
+  "kontrola_prospect_max_abs_m": 7.71,
+  "kontrola_refuge_max_abs_m": 0.1
+ },
+ "zachodni": {
+  "lawki": 294,
+  "odcinki_przeszkod": 206976,
+  "udzial_przeszkod": 0.2263,
+  "pokrycie_lidar": 1.0,
+  "lawki_bez_lidar": 0,
+  "prv_mediana": 22.945,
+  "prv_min": 2.296,
+  "prv_max": 119.86,
+  "kontrola_prospect_max_abs_m": 63.11,
+  "kontrola_refuge_max_abs_m": 0.1
+ },
+ "szczytnicki": {
+  "lawki": 223,
+  "odcinki_przeszkod": 285368,
+  "udzial_przeszkod": 0.2613,
+  "pokrycie_lidar": 1.0,
+  "lawki_bez_lidar": 0,
+  "prv_mediana": 27.391,
+  "prv_min": 1.866,
+  "prv_max": 111.604,
+  "kontrola_prospect_max_abs_m": 26.51,
+  "kontrola_refuge_max_abs_m": 0.1
+ },
+ "parametry": {
+  "FOV": 120.0,
+  "R_MAX": 100.0,
+  "VEG_MIN": 2,
+  "CLEAR_R": 0.75,
+  "REFUGE_MIN": 0.5,
+  "RAY_STEP": 0.5,
+  "STEP": 5.0
+ }
+}
