@@ -332,7 +332,7 @@ DEFAULTS = {
     "route_sun_beta": 1.0,             # β słońca (Singapur 1,16); PR-b a: do kalibracji z Z8, domyślnie 1
     "route_sun_beta_older": -1.0,      # β starszych (frail, aided); < 0 = jak route_sun_beta (wiosną hipoteza < 1)
     "route_sun_tree_rho": 0.5,         # ρ: cień drzewa liczy się jak ρ słońca [założenie, do sprawdzenia w źródle]
-    "route_sun_walk_m": 50.0,          # spacer: logit −(β − 1) · s · L / walk_m (0 = tylko drogi do ławek i celów)
+    "route_sun_walk_w": 1.0,           # spacer bez celu: logit −(β − 1) · s · walk_w (0 = tylko drogi do ławek i celów)
     "route_sun_min_dutci": 0.5,        # słońce „jest”, gdy UTCI słońce − cień > tyle °C (noc i zmierzch: bez T5)
     # T6 (R3 przeglądu): cień wydłuża pobyt na ławce (Nguyen i in. 2026: ×1–3,5; Li 2024: starsi optimum 60%)
     "dwell_shade_on": False,
@@ -591,7 +591,7 @@ GUI_PARAMETERS = [
         ("thermal_export", "Eksport thermal_results.csv"),
         ("route_sun_on", "T5: koszt trasy w słońcu"), ("route_sun_beta", "T5: β słońca"),
         ("route_sun_beta_older", "T5: β starszych (< 0 = jak wszyscy)"),
-        ("route_sun_tree_rho", "T5: ρ cienia drzewa"), ("route_sun_walk_m", "T5: metry na logit spaceru"),
+        ("route_sun_tree_rho", "T5: ρ cienia drzewa"), ("route_sun_walk_w", "T5: waga słońca w spacerze"),
         ("route_sun_min_dutci", "T5: próg słońca (UTCI, °C)"),
         ("dwell_shade_on", "T6: cień wydłuża pobyt"), ("dwell_shade_max", "T6: mnożnik pobytu max"),
         ("dwell_shade_opt_older", "T6: optimum cienia – starsi"),
@@ -2396,12 +2396,13 @@ class ThermalEnv:
         return cost
 
     def walk_logit(self, p, a, b):
-        """T5: spacer bez celu: logit −(β − 1) · s · L / route_sun_walk_m (0 bez słońca albo przy β = 1)."""
+        """T5: spacer bez celu: logit −(β − 1) · s · route_sun_walk_w (0 bez słońca albo przy β = 1). Bez długości
+        odcinka: w spacerze bez celu kara za metry faworyzowałaby krótkie odcinki, nie cień."""
         P = self.model.p
         k = self.route_beta(p) - 1.0
-        if k == 0.0 or P.route_sun_walk_m <= 0 or not self.sun_up():
+        if k == 0.0 or P.route_sun_walk_w <= 0 or not self.sun_up():
             return 0.0
-        return -k * self.edge_sun(a, b) * _polyline_length(self.model.network.adj[a][b]) / P.route_sun_walk_m
+        return -k * self.edge_sun(a, b) * P.route_sun_walk_w
 
     def on_edge(self, p, a, b):
         L = _polyline_length(self.model.network.adj[a][b])
@@ -3596,8 +3597,8 @@ class Model:
         if (P.route_sun_on or P.dwell_shade_on) and self.thermal is None:
             raise ModelError("T5 (route_sun_on) i T6 (dwell_shade_on) wymagają thermal_on = true.")
         if P.route_sun_on:
-            if P.route_sun_beta <= 0 or not (0.0 <= P.route_sun_tree_rho <= 1.0) or P.route_sun_walk_m < 0:
-                raise ModelError("T5: route_sun_beta > 0, route_sun_tree_rho w [0, 1], route_sun_walk_m >= 0.")
+            if P.route_sun_beta <= 0 or not (0.0 <= P.route_sun_tree_rho <= 1.0) or P.route_sun_walk_w < 0:
+                raise ModelError("T5: route_sun_beta > 0, route_sun_tree_rho w [0, 1], route_sun_walk_w >= 0.")
             if P.route_sun_beta_older == 0:
                 raise ModelError("T5: route_sun_beta_older > 0 albo < 0 (= jak wszyscy).")
         if P.dwell_shade_on and (P.dwell_shade_max < 1.0 or not (0.0 < P.dwell_shade_opt_older <= 1.0)):
@@ -4477,7 +4478,7 @@ class Model:
     def _reflex_export_shade(self):
         """shade_results.csv: wiersz = profil wieku × przebieg (T5 trasa w słońcu, T6 pobyt w cieniu)."""
         P, th = self.p, self.thermal
-        par = [P.route_sun_on, P.route_sun_beta, P.route_sun_beta_older, P.route_sun_tree_rho, P.route_sun_walk_m,
+        par = [P.route_sun_on, P.route_sun_beta, P.route_sun_beta_older, P.route_sun_tree_rho, P.route_sun_walk_w,
                P.route_sun_min_dutci, P.dwell_shade_on, P.dwell_shade_max, P.dwell_shade_opt_older,
                P.thermal_scenario, P.thermal_month, P.path_shade_default, len(th.edge_shade)]
         for g in ("regular", "frail", "aided"):
@@ -4710,7 +4711,7 @@ THERMAL_HEADER = ["variant_name", "seed", "group", "n_agents", "rest_bouts_per_a
 SHADE_HEADER = ["variant_name", "seed", "group", "n_agents", "rest_bouts_per_agent", "rest_cycle_share",
                 "walked_m_per_agent", "sun_share_walked", "mean_dwell_mult", "extra_rest_cycles_per_bout",
                 "mean_detour_m", "route_sun_on", "route_sun_beta", "route_sun_beta_older", "route_sun_tree_rho",
-                "route_sun_walk_m", "route_sun_min_dutci", "dwell_shade_on", "dwell_shade_max",
+                "route_sun_walk_w", "route_sun_min_dutci", "dwell_shade_on", "dwell_shade_max",
                 "dwell_shade_opt_older", "thermal_scenario", "thermal_month", "path_shade_default",
                 "edges_with_shade_data"]
 

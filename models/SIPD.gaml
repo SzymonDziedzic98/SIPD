@@ -493,7 +493,7 @@ global {
 	float route_sun_beta <- 1.0;           // β słońca (Singapur 1,16); PR-b a: do kalibracji z Z8
 	float route_sun_beta_older <- -1.0;    // β starszych (frail, aided); < 0 = jak route_sun_beta
 	float route_sun_tree_rho <- 0.5;       // ρ: cień drzewa liczy się jak ρ słońca [założenie]
-	float route_sun_walk_m <- 50.0;        // spacer: logit −(β − 1) · s · L / walk_m
+	float route_sun_walk_w <- 1.0;         // spacer bez celu: logit −(β − 1) · s · walk_w
 	float route_sun_min_dutci <- 0.5;      // słońce „jest”, gdy UTCI słońce − cień > tyle °C
 	// T6 (R3 przeglądu): cień wydłuża pobyt na ławce (Nguyen i in. 2026; Li 2024)
 	bool dwell_shade_on <- false;
@@ -915,8 +915,8 @@ global {
 			error "T5 (route_sun_on) i T6 (dwell_shade_on) wymagają thermal_on = true.";
 		}
 		if route_sun_on {
-			if route_sun_beta <= 0 or route_sun_tree_rho < 0 or route_sun_tree_rho > 1 or route_sun_walk_m < 0 {
-				error "T5: route_sun_beta > 0, route_sun_tree_rho w [0, 1], route_sun_walk_m >= 0.";
+			if route_sun_beta <= 0 or route_sun_tree_rho < 0 or route_sun_tree_rho > 1 or route_sun_walk_w < 0 {
+				error "T5: route_sun_beta > 0, route_sun_tree_rho w [0, 1], route_sun_walk_w >= 0.";
 			}
 			if route_sun_beta_older = 0 { error "T5: route_sun_beta_older > 0 albo < 0 (= jak wszyscy)."; }
 		}
@@ -1005,7 +1005,7 @@ global {
 					rn > 0 ? string(sum(ps collect each.sh_mult_sum) / rn) : "n/a",
 					bouts > 0 ? string(sum(ps collect each.sh_extra_sum) / bouts) : "n/a",
 					dn > 0 ? string(sum(ps collect each.th_detour_sum) / dn) : "n/a",
-					route_sun_on, route_sun_beta, route_sun_beta_older, route_sun_tree_rho, route_sun_walk_m,
+					route_sun_on, route_sun_beta, route_sun_beta_older, route_sun_tree_rho, route_sun_walk_w,
 					route_sun_min_dutci, dwell_shade_on, dwell_shade_max, dwell_shade_opt_older,
 					thermal_scenario, thermal_month, path_shade_default, length(th_edge_shade)]
 					to: "../results/shade_results.csv" rewrite: false format: "csv" header: false;
@@ -4078,11 +4078,11 @@ species player skills: [moving] {
 		if A > 0 { m9_rest_att <- m9_rest_att + 1; }
 	}
 
-	// T5: spacer bez celu: logit −(β − 1) · s · L / route_sun_walk_m
+	// T5: spacer bez celu: logit −(β − 1) · s · route_sun_walk_w (bez długości odcinka)
 	float th_walk_logit (int a, int b) {
 		float k <- ((route_sun_beta_older >= 0 and (frail or aided)) ? route_sun_beta_older : route_sun_beta) - 1.0;
-		if k = 0.0 or route_sun_walk_m <= 0 or !world.th_sun_up() { return 0.0; }
-		return -k * world.th_edge_sun(a, b) * nlen[a][nadj[a] index_of b] / route_sun_walk_m;
+		if k = 0.0 or route_sun_walk_w <= 0 or !world.th_sun_up() { return 0.0; }
+		return -k * world.th_edge_sun(a, b) * route_sun_walk_w;
 	}
 
 	// T5: licznik metrów i metrów w słońcu
@@ -4698,7 +4698,7 @@ experiment PD type: gui {
 	parameter "T5: β słońca" var: route_sun_beta min: 0.1 max: 3.0 category: "Moduł 4b – temperatura i ławki";
 	parameter "T5: β starszych (< 0 = jak wszyscy)" var: route_sun_beta_older category: "Moduł 4b – temperatura i ławki";
 	parameter "T5: ρ cienia drzewa" var: route_sun_tree_rho min: 0.0 max: 1.0 category: "Moduł 4b – temperatura i ławki";
-	parameter "T5: metry na logit spaceru" var: route_sun_walk_m category: "Moduł 4b – temperatura i ławki";
+	parameter "T5: waga słońca w spacerze" var: route_sun_walk_w category: "Moduł 4b – temperatura i ławki";
 	parameter "T5: próg słońca (UTCI, °C)" var: route_sun_min_dutci category: "Moduł 4b – temperatura i ławki";
 	parameter "T6: cień wydłuża pobyt" var: dwell_shade_on category: "Moduł 4b – temperatura i ławki";
 	parameter "T6: mnożnik pobytu max" var: dwell_shade_max min: 1.0 max: 3.5 category: "Moduł 4b – temperatura i ławki";
