@@ -38,6 +38,7 @@ VEG_MIN = 2          # odbić w komórce 1 m², żeby uznać ją za przeszkodę 
 CLEAR_R = 0.75       # m, komórki wokół ławki zawsze wolne (sama ławka i siedzący)
 REFUGE_MIN = 0.5     # m, dolna granica refuge w PRv
 RAY_STEP = 0.5       # stopnie
+CHUNK = 100          # izowist na jedno wywołanie depthmapXcli (parzyste: przód i tył ławki razem)
 TR = Transformer.from_crs(4326, 2177, always_xy=True).transform
 
 
@@ -203,17 +204,23 @@ def run_park(p, npz_dir, dmx, dump, out_dir):
     log = open(os.path.join(wd, "depthmapx.log"), "w")
     subprocess.run([dmx, "-m", "IMPORT", "-f", os.path.join(wd, "przeszkody.csv"), "-o", g1, "-it", "drawing"],
                    check=True, stdout=log, stderr=subprocess.STDOUT)
-    subprocess.run([dmx, "-m", "ISOVIST", "-f", g1, "-o", g2, "-if", os.path.join(wd, "izowisty.csv")],
-                   check=True, stdout=log, stderr=subprocess.STDOUT)
-    subprocess.run([dump, g2, os.path.join(wd, "izowisty_poligony.csv")], check=True, stdout=log,
-                   stderr=subprocess.STDOUT)
+    # izowisty porcjami po CHUNK (depthmapXcli przy ~600 izowistach w jednym grafie kończy się „row out of range”)
+    defs = open(os.path.join(wd, "izowisty.csv")).read().splitlines()
     polys = {}
-    for r in csv.DictReader(open(os.path.join(wd, "izowisty_poligony.csv"))):
-        polys.setdefault(int(r["iso"]), {"c": None, "v": []})
-        if r["kind"] == "c":
-            polys[int(r["iso"])]["c"] = (float(r["x"]), float(r["y"]))
-        else:
-            polys[int(r["iso"])]["v"].append((float(r["x"]), float(r["y"])))
+    for c0 in range(1, len(defs), CHUNK):
+        part = os.path.join(wd, "izowisty_%04d.csv" % c0)
+        open(part, "w").write("\n".join([defs[0]] + defs[c0:c0 + CHUNK]) + "\n")
+        subprocess.run([dmx, "-m", "ISOVIST", "-f", g1, "-o", g2, "-if", part],
+                       check=True, stdout=log, stderr=subprocess.STDOUT)
+        dpath = os.path.join(wd, "izowisty_poligony_%04d.csv" % c0)
+        subprocess.run([dump, g2, dpath], check=True, stdout=log, stderr=subprocess.STDOUT)
+        for r in csv.DictReader(open(dpath)):
+            i = c0 - 1 + int(r["iso"])
+            polys.setdefault(i, {"c": None, "v": []})
+            if r["kind"] == "c":
+                polys[i]["c"] = (float(r["x"]), float(r["y"]))
+            else:
+                polys[i]["v"].append((float(r["x"]), float(r["y"])))
     assert len(polys) == 2 * len(pts), (len(polys), len(pts))
     rows = []
     for k, (f, q) in enumerate(zip(feats, pts)):
