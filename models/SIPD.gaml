@@ -572,6 +572,17 @@ global {
 	int visit_pool_population <- 0;         // < 65 w izochronie 1200 m; 0 = wg visit_park
 	int visit_pool_population_older <- 0;   // 65+ w 900 m (spis 2021); 0 = wg visit_park
 	float visit_pool_headroom <- 1.25;      // zapas puli na dni cieplejsze od typowego
+	// R5 (S 7.12.2026; Picascia i Mitchell 2022): tolerancja składu odwiedzających; jednostka wrażliwa ocenia przy wyjściu
+	// średni udział „innych” w czasie wizyty: > t_i → m_i × (1 − a_down), inaczej × (1 + a_up), m_i w [m_min, 1]; λ_i i p puli × m_i
+	bool visit_social_on <- false;
+	string visit_social_attr <- "age";      // age = profil wizyty | sex = F / M (wymaga sex_on)
+	list<string> visit_social_groups <- ["older"];
+	float visit_social_tol_mu <- 0.5;       // Picascia: 0,3–0,7
+	float visit_social_tol_sd <- 0.05;
+	float visit_social_a_down <- 0.25;
+	float visit_social_a_up <- 0.25;
+	float visit_social_m_min <- 0.05;
+	map<string, list<float>> visit_social_cnt <- [];   // profil -> [jednostki, ocenione wizyty, ponad tolerancją, suma udziału]
 	map<string, list<int>> visit_pool_pop <- ["staszica"::[27415, 3716], "poludniowy"::[23056, 4483],
 		"grabiszynski"::[14836, 2899], "szczytnicki"::[22063, 4827], "zachodni"::[24459, 6813]];
 	map<string, list<float>> visit_catchment_park <- ["staszica"::[0.326, 0.507], "poludniowy"::[0.488, 0.706],
@@ -1238,6 +1249,7 @@ global {
 		if visit_mode = "agent" and !visit_profile_on {
 			error "Moduł 5c (visit_mode = agent) wymaga visit_profile_on = true (tabele godzin i miesięcy).";
 		}
+		if visit_social_on and visit_mode != "agent" { error "R5 (visit_social_on) wymaga visit_mode = agent (Moduł 5c)."; }
 		bank_active <- true;
 		if real_env and !well_mixed {
 			bank_nodes <- (network_cleanup ? placement_vertices : nodes) where (!empty(nadj[node_idx[each]]));
@@ -1504,7 +1516,7 @@ global {
 			visit_pool_q[key] <- min(1.0, (sn > 0 ? acc / sn : 0.0) / visit_pool_headroom);
 		}
 		list<float> cdf <- visit_pool_cdf[key];
-		if last(cdf) > 0 and flip(visit_pool_q[key]) {
+		if last(cdf) > 0 and flip(visit_pool_q[key] * p.visit_m) {   // R5: × m_i (1 przy wyłączonym)
 			float u <- rnd(1.0) * last(cdf);
 			int b <- 0;
 			loop while: b < length(cdf) - 1 and cdf[b] <= u { b <- b + 1; }
@@ -1542,6 +1554,7 @@ global {
 		loop p over: visit_units {                 // W-d: a_i lognormalny, średnia 1
 			ask p { visit_a <- sig > 0 ? exp(sig * gauss(0.0, 1.0) - sig * sig / 2.0) : 1.0; }
 		}
+		if visit_social_on { do setup_visit_social; }
 		map<string, int> size <- ["regular"::0, "older"::0, "youth"::0];
 		loop p over: visit_units { string g <- visit_profile(p); size[g] <- size[g] + 1 + length(p.grp_adults); }
 		int total <- size["regular"] + size["older"] + size["youth"];
@@ -1621,6 +1634,43 @@ global {
 		}
 	}
 
+	// R5: wartość atrybutu jednostki
+	string visit_social_value (player p) {
+		return visit_social_attr = "age" ? visit_profile(p) : p.sex;
+	}
+
+	action setup_visit_social {
+		if !(visit_social_attr in ["age", "sex"]) { error "visit_social_attr: age / sex, nie " + visit_social_attr; }
+		if visit_social_attr = "sex" and !sex_on { error "visit_social_attr = sex wymaga sex_on."; }
+		list<string> allowed <- visit_social_attr = "age" ? ["regular", "older", "youth"] : ["F", "M"];
+		if empty(visit_social_groups) or !empty(visit_social_groups where !(each in allowed)) { error "visit_social_groups: wartości z " + allowed; }
+		if !(visit_social_tol_sd >= 0 and visit_social_a_down >= 0 and visit_social_a_down < 1 and visit_social_a_up >= 0
+			and visit_social_m_min > 0 and visit_social_m_min <= 1) { error "R5: tol_sd >= 0, a_down w [0, 1), a_up >= 0, m_min w (0, 1]."; }
+		visit_social_cnt <- ["regular"::[0.0, 0.0, 0.0, 0.0], "older"::[0.0, 0.0, 0.0, 0.0], "youth"::[0.0, 0.0, 0.0, 0.0]];
+		loop p over: visit_units {
+			if visit_social_value(p) in visit_social_groups {
+				float tl <- min([1.0, max([0.0, gauss(visit_social_tol_mu, visit_social_tol_sd)])]);
+				ask p { visit_tol <- tl; }
+				string g <- visit_profile(p);
+				visit_social_cnt[g][0] <- visit_social_cnt[g][0] + 1;
+			}
+		}
+	}
+
+	action visit_social_judge (player p, string g) {
+		if p.soc_n = 0 { return; }
+		float sh <- p.soc_sum / p.soc_n;
+		ask p { soc_sum <- 0.0; soc_n <- 0; }
+		visit_social_cnt[g][1] <- visit_social_cnt[g][1] + 1;
+		visit_social_cnt[g][3] <- visit_social_cnt[g][3] + sh;
+		if sh > p.visit_tol {
+			visit_social_cnt[g][2] <- visit_social_cnt[g][2] + 1;
+			ask p { visit_m <- max([visit_social_m_min, visit_m * (1.0 - visit_social_a_down)]); }
+		} else {
+			ask p { visit_m <- min([1.0, visit_m * (1.0 + visit_social_a_up)]); }
+		}
+	}
+
 	float visit_lambda (player p, string g, int cyc) {
 		float f;
 		if !empty(p.ch_energy) or (sex_on and dark_visit_on and (dark_d_female >= 0 or dark_d_male >= 0)) {
@@ -1631,6 +1681,7 @@ global {
 			f <- visit_fcache(g, cyc);
 		}
 		float lam <- visit_lam0[g] * p.visit_a * f;
+		if p.visit_m != 1.0 { lam <- lam * p.visit_m; }   // R5
 		if sex_on and p.sex = "F" { lam <- lam * visit_sex_factor_female; }
 		return lam;
 	}
@@ -1651,6 +1702,15 @@ global {
 		int h <- int(t) mod 24;
 		float cs <- cycle_seconds / 60.0;
 		float cap_stay <- visit_cap_stay_min / cs;
+		map<string, int> comp <- [];
+		int tot <- 0;
+		if visit_social_on {                       // R5: skład obecnych (osoby) wg atrybutu, stan sprzed ruchu
+			loop p over: visit_units where each.in_park {
+				string v <- visit_social_value(p);
+				comp[v] <- (comp contains_key v ? comp[v] : 0) + 1 + length(p.grp_adults);
+			}
+			tot <- sum(comp.values);
+		}
 		loop p over: visit_units {
 			string g <- visit_profile(p);
 			if p.in_park {
@@ -1658,6 +1718,14 @@ global {
 					ask p {
 						day_park <- day_park + 1;
 						if !resting { day_walk <- day_walk + 1; }
+					}
+					if visit_social_on and p.visit_tol >= 0 {
+						int rest <- tot - 1 - length(p.grp_adults);
+						if rest > 0 {
+							string v <- visit_social_value(p);
+							float sh <- (tot - (comp contains_key v ? comp[v] : 0)) / rest;
+							ask p { soc_sum <- soc_sum + sh; soc_n <- soc_n + 1; }
+						}
 					}
 					visit_cnt[g][7] <- visit_cnt[g][7] + 1;
 					bool leave <- false;
@@ -1675,6 +1743,7 @@ global {
 					}
 					if !leave { leave <- flip(1.0 - exp(-visit_mucache(g, cycle))); }
 					if leave and visit_pool != "" { ask p { done_today <- true; } }   // W-t a: jedna wizyta na dzień
+					if leave and visit_social_on and p.visit_tol >= 0 { do visit_social_judge(p, g); }
 					if leave {
 						if dest_active {
 							ask p { wants_exit <- true; dwell_left <- 0; exit_start <- cycle; goal <- -1; goal_kind <- "exit"; }
@@ -1722,6 +1791,14 @@ global {
 					ncap / max(1, c[1]), hp, visit_propensity_sigma, visit_day_type, visit_older_share, visit_child_alone_share,
 					visit_heat_stay_on, dark_visit_on, dark_d, visit_cap_on, thermal_month, thermal_scenario]
 					to: "../results/visit_results.csv" rewrite: false format: "csv" header: false;
+				if visit_social_on and visit_social_cnt[g][0] > 0 {   // R5: osobny plik
+					list<player> us <- visit_units where (each.visit_tol >= 0 and visit_profile(each) = g);
+					list<float> sc <- visit_social_cnt[g];
+					save [variant_name, seed, g, visit_social_attr, int(sc[0]), int(sc[1]), sc[2] / max([1.0, sc[1]]),
+						sc[3] / max([1.0, sc[1]]), mean(us collect each.visit_m), length(us where (each.visit_m < 1.0)) / length(us),
+						visit_social_tol_mu, visit_social_tol_sd, visit_social_a_down, visit_social_a_up, visit_social_m_min]
+						to: "../results/visit_social_results.csv" rewrite: false format: "csv" header: false;
+				}
 			}
 		}
 	}
@@ -3128,6 +3205,10 @@ species player skills: [moving] {
 	bool in_park <- true;                    // Moduł 5
 	int visit_no <- 0;
 	float visit_a <- 1.0;                    // Moduł 5c: skłonność a_i
+	float visit_m <- 1.0;                    // R5: mnożnik skłonności z oceny składu
+	float visit_tol <- -1.0;                 // R5: tolerancja t_i (−1 = niewrażliwy)
+	float soc_sum <- 0.0;                    // R5: suma udziału innych w bieżącej wizycie
+	int soc_n <- 0;
 	bool youth <- false;                     // Moduł 5c: dziecko przychodzące samo
 	int day_park <- 0;                       // Moduł 5c: cykle w parku dziś
 	int day_walk <- 0;                       // Moduł 5c: cykle marszu dziś
@@ -4381,6 +4462,10 @@ experiment PD type: gui {
 	parameter "Mieszkańcy < 65 w 1200 m (0 = wg parku)" var: visit_pool_population category: "Moduł 5c – decyzja o wyjściu do parku";
 	parameter "Mieszkańcy 65+ w 900 m (0 = wg parku)" var: visit_pool_population_older category: "Moduł 5c – decyzja o wyjściu do parku";
 	parameter "Zapas puli (pogoda)" var: visit_pool_headroom category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "R5: tolerancja składu odwiedzających" var: visit_social_on category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "R5: atrybut (age / sex)" var: visit_social_attr among: ["age", "sex"] category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "R5: średnia tolerancja t" var: visit_social_tol_mu category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "R5: spadek skłonności po przekroczeniu" var: visit_social_a_down category: "Moduł 5c – decyzja o wyjściu do parku";
 	parameter "Długość cyklu (s)" var: cycle_seconds category: "Moduł 4b – temperatura i ławki";
 	parameter "T50: połowa chce cienia (°C)" var: shade_t50 category: "Moduł 4b – temperatura i ławki";
 	parameter "Waga dopasowania cieplnego ławki" var: bench_thermal_w category: "Moduł 4b – temperatura i ławki";
