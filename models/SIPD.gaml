@@ -143,6 +143,9 @@ global {
 	int evolution_interval <- 100;   // co ile cykli
 	float fermi_k <- 0.5;            // szum selekcji K
 	float mutation_rate <- 0.0;
+	// G1 (lektura 12.12): reguła i tryb aktualizacji; domyślne = dotychczasowy model
+	string update_rule <- "fermi";     // "fermi" (losowy sąsiad, P Fermiego) | "imitate_best" (najlepszy sąsiad)
+	string update_timing <- "sync";    // "sync" (decyzje na starych charakterach) | "async" (losowa kolejność, zmiana od razu)
 	list<string> evolvable_characters <- ["TFT", "ALLC", "ALLD", "FTFT", "TF2T", "GRIM", "WSLS"];
 	bool well_mixed <- false;        // kontrola: pary i modele losowane z całej populacji, bez przestrzeni
 	int nb_character_changes <- 0;
@@ -172,8 +175,10 @@ global {
 
 	action evolution_step {
 		map<player, string> decisions <- map<player, string>([]);
-		loop p over: player where (each.character in evolvable_characters and each.in_park) {
-			decisions[p] <- p.evolution_choice(p.pick_model());
+		if update_timing != "async" {
+			loop p over: player where (each.character in evolvable_characters and each.in_park) {
+				decisions[p] <- p.update_choice();
+			}
 		}
 		float allc0 <- 0.0;
 		float sxy_k <- 0.0;
@@ -185,9 +190,19 @@ global {
 				sxx_k <- blk_all[4] - blk_all[1] * blk_all[1] / blk_all[0];
 			}
 		}
-		loop p over: decisions.keys {
-			string new_char <- decisions[p];
-			ask p { do change_character(new_char); }
+		if update_timing = "async" {
+			// G1 async: losowa kolejność, każda zmiana widoczna od razu dla kolejnych decyzji
+			list<player> order <- shuffle(player where (each.character in evolvable_characters and each.in_park));
+			loop p over: order {
+				if p.character in evolvable_characters {
+					ask p { do change_character(update_choice()); }
+				}
+			}
+		} else {
+			loop p over: decisions.keys {
+				string new_char <- decisions[p];
+				ask p { do change_character(new_char); }
+			}
 		}
 		if kin_on {
 			// test Hamiltona w interwale: znak zmiany udziału ALLC vs znak (r̂_k·b − c)
@@ -499,6 +514,9 @@ global {
 	bool dwell_shade_on <- false;
 	float dwell_shade_max <- 2.0;          // mnożnik pobytu przy pełnym komforcie (wrażliwość 1–3,5)
 	float dwell_shade_opt_older <- 0.6;    // starsi: komfort max przy tym udziale cienia ławki
+	// G3 NS4 (Nikolopoulou i Steemers 2003): komfort T6 = najlepsza strefa w promieniu (m, linia prosta); 0 = ta ławka
+	float dwell_reach_m <- 0.0;
+	map<int, list<int>> th_reach <- [];    // NS4: węzeł ławki -> strefy w zasięgu (pamięć podręczna)
 	bool shade_export <- false;            // shade_results.csv (T5, T6)
 	bool route_ready <- false;             // T5: tablice dróg gotowe (po celach Modułu 6)
 	string route_key <- "";                // T5: (liście, słońce) bieżących tablic
@@ -590,6 +608,14 @@ global {
 	float visit_heat_t <- 25.0;
 	float visit_heat_slope <- 0.03;
 	float visit_heat_slope_older <- 0.06;
+	// G3 TG2 (Togo 2005): progi f osobno dla starszych (frail, aided); −1 = jak wszyscy
+	float visit_cold_t <- 20.0;            // próg zimna f (dotąd stałe 20 °C)
+	float visit_cold_t_older <- -1.0;
+	float visit_heat_t_older <- -1.0;
+	// G3 NK2 (Nikolopoulou 2001): progi f dla Ta scenariusza + adapt_slope · (T6 − T6 dnia typowego); −999 = wył.
+	float visit_t_ref6 <- -999.0;
+	float visit_t_ref6_typ <- -999.0;
+	float visit_adapt_slope <- 0.33;
 	// --- Moduł 5c: każdy agent sam decyduje o wejściu (visit_mode = "agent"; wymaga bank_on i visit_profile_on) ---
 	// wejście z domu: p = 1 − exp(−λ_i(t)), λ_i = λ₀_g · a_i · H_g(h) · S(m) · W_g(Ta) · G_g(dzień, h) · D_g(t) · X_płeć;
 	// wyjście: p = 1 − exp(−μ(t)), μ = 1 / pobyt_g, przy upale × 1 / W_stay (jak w porcie)
@@ -922,6 +948,12 @@ global {
 		}
 		if dwell_shade_on and (dwell_shade_max < 1.0 or dwell_shade_opt_older <= 0 or dwell_shade_opt_older > 1) {
 			error "T6: dwell_shade_max >= 1, dwell_shade_opt_older w (0, 1].";
+		}
+		if dwell_reach_m < 0 or (dwell_reach_m > 0 and !dwell_shade_on) {
+			error "NS4: dwell_reach_m >= 0, a > 0 wymaga dwell_shade_on = true.";
+		}
+		if (visit_t_ref6 > -999.0) != (visit_t_ref6_typ > -999.0) {
+			error "NK2: podaj oba visit_t_ref6 i visit_t_ref6_typ (albo żadnego).";
 		}
 		shade_track <- thermal_active and (route_sun_on or shade_export);
 	}
@@ -1564,14 +1596,31 @@ global {
 		list<float> hours <- older ? visit_hour_factors_older : visit_hour_factors;
 		float f <- visit_month_factors[(thermal_month - 1) mod 12] * hours[h];
 		if visit_weather_on and thermal_active and (th_rows contains_key h) and (th_t_typ contains_key h) {
-			f <- f * visit_weather(th_rows[h][0], older) / visit_weather(th_t_typ[h], older);
+			f <- f * visit_weather_s(th_rows[h][0], older, true) / visit_weather(th_t_typ[h], older);
 		}
 		return min(1.0, bank_present_share * f);
 	}
 
 	float visit_weather (float ta, bool older) {
+		return visit_weather_s(ta, older, false);
+	}
+
+	// G3: progi krzywej f [zimno, upał]; TG2 osobne dla starszych; NK2 przesunięcie tylko dla Ta scenariusza
+	list<float> visit_thresholds (bool older, bool scen) {
+		float tc <- (older and visit_cold_t_older >= 0) ? visit_cold_t_older : visit_cold_t;
+		float tw <- (older and visit_heat_t_older >= 0) ? visit_heat_t_older : visit_heat_t;
+		if scen and visit_t_ref6 > -999.0 {
+			float d <- visit_adapt_slope * (visit_t_ref6 - visit_t_ref6_typ);
+			tc <- tc + d;
+			tw <- tw + d;
+		}
+		return [tc, tw];
+	}
+
+	float visit_weather_s (float ta, bool older, bool scen) {
 		float heat <- older ? visit_heat_slope_older : visit_heat_slope;
-		return max(0.05, 1.0 - visit_cold_slope * max(0.0, 20.0 - ta)) * max(0.05, 1.0 - heat * max(0.0, ta - visit_heat_t));
+		list<float> tt <- visit_thresholds(older, scen);
+		return max(0.05, 1.0 - visit_cold_slope * max(0.0, tt[0] - ta)) * max(0.05, 1.0 - heat * max(0.0, ta - tt[1]));
 	}
 
 	float bank_q_return (float sh, float q_leave) {
@@ -1647,7 +1696,7 @@ global {
 		list<float> hours <- prof = "regular" ? visit_hour_factors : (prof = "older" ? visit_hour_factors_older : visit_hour_factors_youth);
 		float f <- visit_month_factors[(thermal_month - 1) mod 12] * hours[h];
 		if visit_weather_on and thermal_active and (th_rows contains_key h) and (th_t_typ contains_key h) {
-			f <- f * visit_weather(th_rows[h][0], prof = "older") / visit_weather(th_t_typ[h], prof = "older");
+			f <- f * visit_weather_s(th_rows[h][0], prof = "older", true) / visit_weather(th_t_typ[h], prof = "older");
 		}
 		if visit_day_type = "workday" {
 			float g <- prof = "regular" ? visit_avail_workday[h] : (prof = "older" ? visit_avail_workday_older[h] : visit_avail_workday_child[h]);
@@ -1663,8 +1712,8 @@ global {
 		int h <- int(t) mod 24;
 		if visit_heat_stay_on and visit_weather_on and thermal_active and (th_rows contains_key h) and (th_t_typ contains_key h) {
 			float k <- prof = "older" ? visit_heat_slope_older : visit_heat_slope;
-			float w0 <- max(0.3, 1.0 - k * max(0.0, th_rows[h][0] - visit_heat_t));
-			float w1 <- max(0.3, 1.0 - k * max(0.0, th_t_typ[h] - visit_heat_t));
+			float w0 <- max(0.3, 1.0 - k * max(0.0, th_rows[h][0] - visit_thresholds(prof = "older", true)[1]));
+			float w1 <- max(0.3, 1.0 - k * max(0.0, th_t_typ[h] - visit_thresholds(prof = "older", false)[1]));
 			mu <- mu * w1 / w0;
 		}
 		return mu;
@@ -3630,6 +3679,35 @@ species player skills: [moving] {
 		return empty(pool) ? nil : one_of(pool);
 	}
 
+	// G1 "imitate_best": najlepszy (max π) sąsiad w zasięgu (well_mixed: cała populacja; przy kin_imitation_bias
+	// krewni); przejęcie tylko, gdy π_best > π_self; remisy losowo
+	string best_model_choice {
+		if flip(mutation_rate) { return one_of(evolvable_characters); }
+		list<player> pool <- [];
+		bool kin_pool <- false;
+		if kin_on and kin_imitation_bias > 0 and flip(kin_imitation_bias) {
+			pool <- relatives();
+			kin_pool <- !empty(pool);
+		}
+		if !kin_pool {
+			pool <- well_mixed ? (list(player) - self) : ((player at_distance(vision_radius)) - [self]);
+			if bank_active or well_mixed { pool <- pool where each.in_park; }
+		}
+		if window_games = 0 { return character; }
+		list<player> cand <- pool where (each.character in evolvable_characters and each.window_games > 0);
+		if empty(cand) { return character; }
+		float best <- max(cand collect each.compute_pi());
+		if best <= compute_pi() { return character; }
+		list<player> tops <- cand where (each.compute_pi() = best);
+		return (length(tops) = 1 ? first(tops) : one_of(tops)).character;
+	}
+
+	// G1: jedna decyzja ewolucyjna wg update_rule (domyślnie dotychczasowy Fermi)
+	string update_choice {
+		if update_rule = "imitate_best" { return best_model_choice(); }
+		return evolution_choice(pick_model());
+	}
+
 	// nowy charakter po kroku ewolucji (albo obecny); bez skutków ubocznych poza losowaniem
 	string evolution_choice(player mdl) {
 		if flip(mutation_rate) { return one_of(evolvable_characters); }
@@ -4094,6 +4172,22 @@ species player skills: [moving] {
 
 	// T6: mnożnik pobytu 1 + (max − 1) · h (chcę cienia: udział cienia, starsi optimum; chcę słońca: udział słońca)
 	float th_dwell_mult (int v) {
+		float h <- th_dwell_comfort(v);
+		if dwell_reach_m > 0 {
+			if !(world.th_reach contains_key v) {
+				list<int> rz <- [v];
+				loop u over: rest_zones {
+					if u != v and (nodes[u] distance_to nodes[v]) <= dwell_reach_m { rz <+ u; }
+				}
+				world.th_reach[v] <- rz;
+			}
+			loop u over: world.th_reach[v] { h <- max(h, th_dwell_comfort(u)); }
+		}
+		return 1.0 + (dwell_shade_max - 1.0) * h;
+	}
+
+	// T6 komfort strefy (G3: wydzielone dla NS4)
+	float th_dwell_comfort (int v) {
 		float sun <- world.th_zone_sun_of(v);
 		float h <- sun;
 		if th_t_air > th_t50 {
@@ -4104,7 +4198,7 @@ species player skills: [moving] {
 				h <- sh;
 			}
 		}
-		return 1.0 + (dwell_shade_max - 1.0) * h;
+		return h;
 	}
 
 	// T6: true = zostaję na ławce po odzysku: dodatek = round((m − 1) × cykle odpoczynku)
@@ -4628,6 +4722,8 @@ experiment PD type: gui {
 	parameter "Co ile cykli" var: evolution_interval min: 1 category: "Moduł 2 – ewolucja";
 	parameter "Szum selekcji K (Fermi)" var: fermi_k min: 0.001 category: "Moduł 2 – ewolucja";
 	parameter "Prawdopodobieństwo mutacji" var: mutation_rate min: 0.0 max: 1.0 category: "Moduł 2 – ewolucja";
+	parameter "Reguła aktualizacji (G1)" var: update_rule among: ["fermi", "imitate_best"] category: "Moduł 2 – ewolucja";
+	parameter "Tryb aktualizacji (G1)" var: update_timing among: ["sync", "async"] category: "Moduł 2 – ewolucja";
 	parameter "Populacja dobrze wymieszana (bez przestrzeni)" var: well_mixed category: "Moduł 2 – ewolucja";
 	parameter "Rdzeń zgodności (compat_core)" var: compat_core category: "Etap 1 – zgodność";
 	parameter "Liczebność rdzenia N" var: compat_N min: 2 category: "Etap 1 – zgodność";
@@ -4703,6 +4799,7 @@ experiment PD type: gui {
 	parameter "T6: cień wydłuża pobyt" var: dwell_shade_on category: "Moduł 4b – temperatura i ławki";
 	parameter "T6: mnożnik pobytu max" var: dwell_shade_max min: 1.0 max: 3.5 category: "Moduł 4b – temperatura i ławki";
 	parameter "T6: optimum cienia – starsi" var: dwell_shade_opt_older min: 0.05 max: 1.0 category: "Moduł 4b – temperatura i ławki";
+	parameter "NS4: zasięg wyboru cienia przy ławce (m, 0 = wył.)" var: dwell_reach_m min: 0.0 category: "Moduł 4b – temperatura i ławki";
 	parameter "Eksport shade_results.csv" var: shade_export category: "Moduł 4b – temperatura i ławki";
 	parameter "Hałas (mapa akustyczna 2022)" var: noise_on category: "Moduł 9 – hałas, powietrze, atraktory";
 	parameter "Próg hałasu L0 (dB)" var: noise_l0 category: "Moduł 9 – hałas, powietrze, atraktory";
@@ -5957,6 +6054,28 @@ experiment test_evolution_step type: test {
         assert first(learners).character = "QLEARN";
         assert empty(player where (each.window_games != 0));
         assert length(player where (each.character = "ALLD")) >= 5;
+    }
+}
+
+experiment test_update_rules type: test {
+    test "G1 imitate_best: najlepszy sąsiad przejmowany; sync i async dają pełne przejęcie" {
+        evolution_on <- true;
+        well_mixed <- true;
+        mutation_rate <- 0.0;
+        update_rule <- "imitate_best";
+        create player with: [character::"ALLC", window_payoff::30.0, window_games::10] number: 1 returns: me;
+        create player with: [character::"TFT", window_payoff::40.0, window_games::10] number: 1;
+        create player with: [character::"ALLD", window_payoff::50.0, window_games::10] number: 1;
+        create player with: [character::"QLEARN", window_payoff::90.0, window_games::10] number: 1;
+        int bad <- 0;
+        loop i from: 1 to: 50 {
+            if first(me).update_choice() != "ALLD" { bad <- bad + 1; }
+        }
+        assert bad = 0;
+        update_timing <- "async";
+        ask world { do evolution_step(); }
+        assert length(player where (each.character = "ALLD")) = 3;
+        assert empty(player where (each.window_games != 0));
     }
 }
 

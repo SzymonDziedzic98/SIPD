@@ -77,6 +77,9 @@ DEFAULTS = {
     "evolution_interval": 100,
     "fermi_k": 0.5,
     "mutation_rate": 0.0,
+    # G1 (lektura 12.12): reguła i tryb aktualizacji strategii; domyślne = dotychczasowy model
+    "update_rule": "fermi",            # "fermi" (losowy sąsiad, P Fermiego) | "imitate_best" (najlepszy sąsiad, deterministycznie)
+    "update_timing": "sync",           # "sync" (decyzje na starych charakterach) | "async" (losowa kolejność, zmiana od razu)
     "evolvable_characters": ["TFT", "ALLC", "ALLD", "FTFT", "TF2T", "GRIM", "WSLS"],
     "well_mixed": False,
     "timeseries_export": False,
@@ -217,6 +220,17 @@ DEFAULTS = {
     "visit_heat_t": 25.0,
     "visit_heat_slope": 0.03,
     "visit_heat_slope_older": 0.06,
+    # G3 TG2 (Togo i in. 2005: optimum aktywności starszych ok. 17 °C średniej dobowej): progi krzywej f osobno
+    # dla starszych (frail, aided); −1 = jak dla wszystkich. Wariant TG2: cold_t_older 17, heat_t_older 20.
+    "visit_cold_t": 20.0,              # próg zimna f (dotąd stałe 20 °C w kodzie)
+    "visit_cold_t_older": -1.0,
+    "visit_heat_t_older": -1.0,
+    # G3 NK2 (Nikolopoulou i in. 2001: temperatura neutralna zależy od ostatnich ok. 6 dni): przy scenariuszach
+    # całorocznych progi f dla Ta scenariusza przesunięte o visit_adapt_slope · (T6 − T6 dnia typowego);
+    # −999 = wyłączone (domyślnie). Nachylenie 0,33 jak w modelu adaptacyjnym EN 16798-1 [założenie dla zewnątrz].
+    "visit_t_ref6": -999.0,            # średnia Ta z 6 poprzednich dni scenariusza (°C)
+    "visit_t_ref6_typ": -999.0,        # ta sama średnia dla dnia typowego miesiąca (°C)
+    "visit_adapt_slope": 0.33,
     # --- Moduł 5c: każdy agent sam decyduje o wejściu (visit_mode = "agent"; wymaga bank_on i visit_profile_on) ---
     # wejście z domu: p = 1 − exp(−λ_i(t)), λ_i(t) = λ₀_g · a_i · H_g(h) · S(m) · W_g(Ta) · G_g(dzień, h) · D_g(t) · X_płeć
     # (tabele H, S i funkcja W jak w 5b); wyjście: p = 1 − exp(−μ_i(t)), μ = 1 / pobyt_g, przy upale × 1 / W_stay
@@ -337,7 +351,10 @@ DEFAULTS = {
     # T6 (R3 przeglądu): cień wydłuża pobyt na ławce (Nguyen i in. 2026: ×1–3,5; Li 2024: starsi optimum 60%)
     "dwell_shade_on": False,
     "dwell_shade_max": 2.0,            # mnożnik pobytu przy pełnym komforcie (wrażliwość 1–3,5)
-    "dwell_shade_opt_older": 0.6,      # starsi: komfort max przy tym udziale cienia ławki
+    "dwell_shade_opt_older": 0.6,
+    # G3 NS4 (Nikolopoulou i Steemers 2003: dłuższy pobyt, gdy jest wybór słońce/cień): komfort T6 = najlepsza
+    # strefa w promieniu (m, w linii prostej od węzła ławki); 0 = tylko ta ławka (dotąd)
+    "dwell_reach_m": 0.0,      # starsi: komfort max przy tym udziale cienia ławki
     "shade_export": False,             # shade_results.csv (T5, T6)
     # --- Moduł 9: hałas, powietrze, atraktory (decyzje H, P, R; domyślnie wyłączony) ---
     # dane: web/parki/srodowisko/ z env_prep.py (sieć z polami noise_db, att_stop_n; ławki z noise_db, att_<typ>)
@@ -428,6 +445,8 @@ GUI_PARAMETERS = [
         ("evolution_interval", "Co ile cykli"),
         ("fermi_k", "Szum selekcji K (Fermi)"),
         ("mutation_rate", "Prawdopodobieństwo mutacji"),
+        ("update_rule", "Reguła aktualizacji (fermi / imitate_best)"),
+        ("update_timing", "Tryb aktualizacji (sync / async)"),
         ("evolvable_characters", "Charaktery podlegające ewolucji"),
         ("well_mixed", "Populacja dobrze wymieszana (bez przestrzeni)"),
     ]),
@@ -595,6 +614,7 @@ GUI_PARAMETERS = [
         ("route_sun_min_dutci", "T5: próg słońca (UTCI, °C)"),
         ("dwell_shade_on", "T6: cień wydłuża pobyt"), ("dwell_shade_max", "T6: mnożnik pobytu max"),
         ("dwell_shade_opt_older", "T6: optimum cienia – starsi"),
+        ("dwell_reach_m", "NS4: zasięg wyboru cienia przy ławce (m, 0 = wył.)"),
         ("shade_export", "Eksport shade_results.csv"),
     ]),
     ("Moduł 9 – hałas, powietrze, atraktory", [
@@ -1472,6 +1492,37 @@ class Player:
         else:
             pool = m.players_within(self, m.p.vision_radius)
         return m.rng.choice(pool) if pool else None
+
+    def best_model_choice(self):
+        """G1 "imitate_best": najlepszy (max π) sąsiad w zasięgu widzenia (well_mixed: cała populacja;
+        przy kin_imitation_bias - krewni); przejęcie tylko, gdy π_best > π_self; remisy losowo."""
+        m = self.model
+        P = m.p
+        if self.flip(P.mutation_rate):
+            return m.rng.choice(P.evolvable_characters)
+        pool = None
+        if P.kin_on and P.kin_imitation_bias > 0 and self.flip(P.kin_imitation_bias):
+            pool = self.relatives() or None
+        if pool is None:
+            pool = ([q for q in m.players if q is not self and q.in_park] if P.well_mixed
+                    else m.players_within(self, P.vision_radius))
+        if self.window_games == 0:
+            return self.character
+        cand = [(q.compute_pi(), q) for q in pool
+                if q.character in P.evolvable_characters and q.window_games > 0]
+        if not cand:
+            return self.character
+        best = max(v for v, _ in cand)
+        if best <= self.compute_pi():
+            return self.character
+        tops = [q for v, q in cand if v == best]
+        return (tops[0] if len(tops) == 1 else m.rng.choice(tops)).character
+
+    def update_choice(self):
+        """G1: jedna decyzja ewolucyjna wg update_rule (domyślnie dotychczasowy Fermi)."""
+        if self.model.p.update_rule == "imitate_best":
+            return self.best_model_choice()
+        return self.evolution_choice(self.pick_model())
 
     def evolution_choice(self, model):
         P = self.model.p
@@ -2413,7 +2464,30 @@ class ThermalEnv:
     # --- T6 (R3 przeglądu): cień wydłuża pobyt --------------------------
     def dwell_mult(self, p, v):
         """T6: mnożnik pobytu 1 + (max − 1) · h; h = komfort strefy: chcący cienia – udział cienia
-        (starsi: max przy dwell_shade_opt_older, Li 2024), chcący słońca – udział słońca."""
+        (starsi: max przy dwell_shade_opt_older, Li 2024), chcący słońca – udział słońca.
+        G3 NS4 (dwell_reach_m > 0): h = najlepszy komfort wśród stref w zasięgu (wybór słońce/cień obok ławki)."""
+        P = self.model.p
+        if P.dwell_reach_m > 0:
+            h = max(self.dwell_comfort(p, u) for u in self.reach_zones(v))
+        else:
+            h = self.dwell_comfort(p, v)
+        return 1.0 + (P.dwell_shade_max - 1.0) * h
+
+    def reach_zones(self, v):
+        """NS4: strefy (węzły ławek) w promieniu dwell_reach_m od węzła v, łącznie z v; pamięć podręczna."""
+        cache = self.__dict__.setdefault("_reach", {})
+        if v not in cache:
+            m = self.model
+            R = m.p.dwell_reach_m
+            if v is None or not (0 <= v < len(m.network.vertices)):
+                cache[v] = [v]
+            else:
+                xv, yv = m.network.vertices[v]
+                cache[v] = [v] + [u for u in m.rest_zones if u != v and
+                                  (m.network.vertices[u][0] - xv) ** 2 + (m.network.vertices[u][1] - yv) ** 2 <= R * R]
+        return cache[v]
+
+    def dwell_comfort(self, p, v):
         P = self.model.p
         sun = self.zone_sun(v)
         if self.t_air > p.th_t50:
@@ -2425,7 +2499,7 @@ class ThermalEnv:
                 h = sh
         else:
             h = sun
-        return 1.0 + (P.dwell_shade_max - 1.0) * h
+        return h
 
     def rest_end(self, p, v):
         """T2: energia końca odpoczynku w strefie v (niedopasowana: wcześniej)."""
@@ -2595,6 +2669,10 @@ class Model:
             P.payoff_T, P.payoff_R, P.payoff_P, P.payoff_S = P.b, P.b - P.c, 0.0, -P.c
             self.warnings.append("Gra dawcy: T=%s R=%s P=0 S=%s (T, R, P, S z GUI zignorowane)."
                                  % (P.payoff_T, P.payoff_R, P.payoff_S))
+        if P.update_rule not in ("fermi", "imitate_best"):
+            raise ModelError("update_rule musi być fermi albo imitate_best: %s" % P.update_rule)
+        if P.update_timing not in ("sync", "async"):
+            raise ModelError("update_timing musi być sync albo async: %s" % P.update_timing)
         if P.kin_on and not P.evolution_on:
             raise ModelError("Moduł 3 (kin_on) wymaga evolution_on = true - bez ewolucji pokrewieństwo "
                              "nie wpływa na nic.")
@@ -3176,14 +3254,26 @@ class Model:
         f = P.visit_month_factors[(P.thermal_month - 1) % 12] * hours[h]
         th = self.thermal
         if P.visit_weather_on and th is not None and th.rows is not None and h in th.rows and h in th.t_typ:
-            f *= self.visit_weather(th.rows[h][0], older) / self.visit_weather(th.t_typ[h], older)
+            f *= self.visit_weather(th.rows[h][0], older, True) / self.visit_weather(th.t_typ[h], older)
         return min(1.0, P.bank_present_share * f)
 
-    def visit_weather(self, ta, older):
+    def visit_thresholds(self, older, scen=False):
+        """G3: (próg zimna, próg upału) krzywej f; TG2 osobne progi starszych; NK2 przesunięcie adaptacyjne
+        (tylko dla Ta scenariusza, gdy podano średnie 6-dniowe)."""
+        P = self.p
+        tc = P.visit_cold_t_older if older and P.visit_cold_t_older >= 0 else P.visit_cold_t
+        th = P.visit_heat_t_older if older and P.visit_heat_t_older >= 0 else P.visit_heat_t
+        if scen and P.visit_t_ref6 > -999.0:
+            d = P.visit_adapt_slope * (P.visit_t_ref6 - P.visit_t_ref6_typ)
+            tc, th = tc + d, th + d
+        return tc, th
+
+    def visit_weather(self, ta, older, scen=False):
         P = self.p
         heat = P.visit_heat_slope_older if older else P.visit_heat_slope
-        return (max(0.05, 1.0 - P.visit_cold_slope * max(0.0, 20.0 - ta))
-                * max(0.05, 1.0 - heat * max(0.0, ta - P.visit_heat_t)))
+        tc, th = self.visit_thresholds(older, scen)
+        return (max(0.05, 1.0 - P.visit_cold_slope * max(0.0, tc - ta))
+                * max(0.05, 1.0 - heat * max(0.0, ta - th)))
 
     # --- Moduł 5c: decyzja o wyjściu do parku podejmowana przez agenta ---------------------------
     VISIT_PROFILES = ("regular", "older", "youth")
@@ -3228,7 +3318,7 @@ class Model:
         ta = self.visit_ta(h)
         if ta is not None:
             older = prof == "older"
-            f *= self.visit_weather(ta[0], older) / self.visit_weather(ta[1], older)
+            f *= self.visit_weather(ta[0], older, True) / self.visit_weather(ta[1], older)
         if P.visit_day_type == "workday":
             g = {"regular": P.visit_avail_workday, "older": P.visit_avail_workday_older,
                  "youth": P.visit_avail_workday_child}[prof][h]
@@ -3247,7 +3337,8 @@ class Model:
             ta = self.visit_ta(int(t) % 24)
             if ta is not None:
                 k = P.visit_heat_slope_older if prof == "older" else P.visit_heat_slope
-                ws = [max(0.3, 1.0 - k * max(0.0, x - P.visit_heat_t)) for x in ta]
+                ht = (self.visit_thresholds(prof == "older", True)[1], self.visit_thresholds(prof == "older")[1])
+                ws = [max(0.3, 1.0 - k * max(0.0, x - t)) for x, t in zip(ta, ht)]
                 mu *= ws[1] / ws[0]
         return mu
 
@@ -3603,6 +3694,10 @@ class Model:
                 raise ModelError("T5: route_sun_beta_older > 0 albo < 0 (= jak wszyscy).")
         if P.dwell_shade_on and (P.dwell_shade_max < 1.0 or not (0.0 < P.dwell_shade_opt_older <= 1.0)):
             raise ModelError("T6: dwell_shade_max >= 1, dwell_shade_opt_older w (0, 1].")
+        if P.dwell_reach_m < 0 or (P.dwell_reach_m > 0 and not P.dwell_shade_on):
+            raise ModelError("NS4: dwell_reach_m >= 0, a > 0 wymaga dwell_shade_on = true.")
+        if (P.visit_t_ref6 > -999.0) != (P.visit_t_ref6_typ > -999.0):
+            raise ModelError("NK2: podaj oba visit_t_ref6 i visit_t_ref6_typ (albo żadnego).")
         self.shade_track = self.thermal is not None and (P.route_sun_on or P.shade_export)
 
     def route_tables(self, p):
@@ -4357,14 +4452,22 @@ class Model:
 
     def evolution_step(self):
         # synchronicznie: decyzje na starych charakterach i π, potem zmiana; okna zerowane u wszystkich
+        # G1 update_timing "async": losowa kolejność, każda zmiana widoczna od razu dla kolejnych decyzji
         evolvable = self.p.evolvable_characters
-        decisions = [(p, p.evolution_choice(p.pick_model())) for p in self.players
-                     if p.character in evolvable and p.in_park]
         if self.p.kin_on:
             allc0 = self.share_of("ALLC")
             sxy, sxx = KinStats._within(self.kin_stats.blk_all)
-        for p, new_char in decisions:
-            p.change_character(new_char)
+        if self.p.update_timing == "async":
+            order = [p for p in self.players if p.character in evolvable and p.in_park]
+            self.rng.shuffle(order)
+            for p in order:
+                if p.character in evolvable:
+                    p.change_character(p.update_choice())
+        else:
+            decisions = [(p, p.update_choice()) for p in self.players
+                         if p.character in evolvable and p.in_park]
+            for p, new_char in decisions:
+                p.change_character(new_char)
         if self.p.kin_on:
             # test Hamiltona w interwale: znak zmiany udziału ALLC vs znak (r̂_k·b - c)
             d = self.share_of("ALLC") - allc0
@@ -5465,6 +5568,40 @@ def t_evolution_step():
     assert learner.character == "QLEARN"
     assert all(p.window_games == 0 for p in m.players)
     assert sum(p.character == "ALLD" for p in m.players) >= 5
+
+
+def t_update_imitate_best():
+    # G1: najlepszy sąsiad przejmowany deterministycznie; gorszy lub równy - nie
+    m = _test_model(evolution_on=True, well_mixed=True, mutation_rate=0.0, update_rule="imitate_best")
+    me = m.create_player("ALLC", window_payoff=30.0, window_games=10)
+    m.create_player("TFT", window_payoff=40.0, window_games=10)
+    m.create_player("ALLD", window_payoff=50.0, window_games=10)
+    m.create_player("QLEARN", window_payoff=90.0, window_games=10)   # nie podlega ewolucji - pomijany
+    assert all(me.update_choice() == "ALLD" for _ in range(50))
+    top = m.create_player("GRIM", window_payoff=95.0, window_games=10)
+    assert top.update_choice() == "GRIM"
+
+
+def t_update_async_sees_changes():
+    # G1: async - zmiana widoczna od razu; sync - decyzje na starych charakterach
+    for timing in ("sync", "async"):
+        m = _test_model(evolution_on=True, well_mixed=True, mutation_rate=0.0, update_rule="imitate_best",
+                        update_timing=timing)
+        for _ in range(5):
+            m.create_player("ALLC", window_payoff=0.0, window_games=10)
+        m.create_player("ALLD", window_payoff=90.0, window_games=10)
+        m.evolution_step()
+        assert sum(p.character == "ALLD" for p in m.players) == 6
+        assert all(p.window_games == 0 for p in m.players)
+
+
+def t_update_params_validated():
+    for bad in (dict(update_rule="moran"), dict(update_timing="random")):
+        try:
+            _test_model(**bad)
+        except ModelError:
+            continue
+        raise AssertionError(bad)
 
 
 def t_well_mixed_pairing():
@@ -7274,6 +7411,51 @@ def t_shade_dwell_mult():
     assert abs(th.dwell_mult(p, -1) - 3.0) < 1e-12
     p.th_t50 = 35.0                                 # chce słońca: komfort = udział słońca
     assert abs(th.dwell_mult(p, -1) - (1 + 2 * 0.4)) < 1e-12
+
+
+def t_ns4_reach_takes_best_zone():
+    # G3 NS4: przy zasięgu komfort = najlepsza strefa w promieniu; 0 = tylko ta ławka
+    m = _rest_model(compat_N=20, thermal_on=True, dwell_shade_on=True, dwell_shade_max=3.0, rest_zone_count=6)
+    th = m.thermal
+    p = m.players[0]
+    p.th_t50, th.t_air = 20.0, 30.0                 # chce cienia
+    p.frail = p.aided = False
+    zs = m.rest_zones
+    v = zs[0]
+    for u in zs:
+        th._sun[u] = (1.0, 1.0)                     # wszystkie w pełnym słońcu
+    th._sun[v] = (1.0, 1.0)
+    assert abs(th.dwell_mult(p, v) - 1.0) < 1e-12
+    xv, yv = m.network.vertices[v]
+    far = max(zs[1:], key=lambda u: (m.network.vertices[u][0] - xv) ** 2 + (m.network.vertices[u][1] - yv) ** 2)
+    th._sun[far] = (0.0, 0.0)                       # cień tylko w najdalszej strefie
+    d = math.dist(m.network.vertices[far], (xv, yv))
+    m.p.dwell_reach_m = d + 1.0
+    assert abs(th.dwell_mult(p, v) - 3.0) < 1e-12
+    th._reach = {}
+    m.p.dwell_reach_m = d - 1.0
+    assert far not in th.reach_zones(v) and abs(th.dwell_mult(p, v) - 1.0) < 1e-12
+
+
+def t_g3_params_validated():
+    for bad in (dict(dwell_reach_m=30.0), dict(visit_t_ref6=15.0)):
+        try:
+            _rest_model(compat_N=10, thermal_on=True, **bad)
+        except ModelError:
+            continue
+        raise AssertionError(bad)
+
+
+def t_tg2_nk2_thresholds():
+    # G3 TG2: osobne progi starszych; NK2: przesunięcie tylko dla Ta scenariusza
+    m = _bank_model(visit_profile_on=True, thermal_month=7)
+    assert m.visit_thresholds(True) == (20.0, 25.0) == m.visit_thresholds(False)
+    m.p.visit_cold_t_older, m.p.visit_heat_t_older = 17.0, 20.0
+    assert m.visit_thresholds(True) == (17.0, 20.0) and m.visit_thresholds(False) == (20.0, 25.0)
+    assert m.visit_weather(22.0, True) < m.visit_weather(22.0, False)
+    m.p.visit_t_ref6, m.p.visit_t_ref6_typ = 23.0, 20.0           # ciepły tydzień: progi +0,99 °C
+    tc, th = m.visit_thresholds(False, True)
+    assert abs(tc - 20.99) < 1e-9 and abs(th - 25.99) < 1e-9 and m.visit_thresholds(False) == (20.0, 25.0)
 
 
 def t_shade_dwell_longer():
