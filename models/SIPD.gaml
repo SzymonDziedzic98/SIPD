@@ -84,7 +84,7 @@ global {
 	int perf_interval <- 100;
 	float perf_last_time <- 0.0;
 
-	int vision_radius <- 10;
+	int vision_radius <- 10;   // rdzeń zgodności 30 m (Fotios, Yang i Uttley 2015, s. 558–560)
 	int world_size <- 10;
 
 	geometry shape <- real_env ? envelope(park_boundary_shapefile) : square(world_size);
@@ -448,7 +448,9 @@ global {
 	// odwiedzający (bez przechodzących) dzieleni na jednostki 1–5 osób; lider decyduje o ruchu, reszta idzie
 	// z nim; dzieci (dane lidera, nie agenci) ponad compat_N, nie grają; członkowie nie grają ze sobą
 	bool group_on <- false;
-	string group_size_shares <- "0.34,0.30,0.18,0.12,0.06";   // udział jednostek o wielkości 1, 2, 3, 4, 5 osób
+	// udział jednostek 1..5 osób (sekcja C3, 12.12): Pérez-Tejera i in. 2018, Whyte 1980, Moussaïd i in. 2010;
+	// poprzedni wektor "0.34,0.30,0.18,0.12,0.06" jako wariant wrażliwości
+	string group_size_shares <- "0.45,0.35,0.10,0.06,0.04";
 	float group_speed_penalty <- 0.03;     // prędkość grupy × (1 - kara × (n - 1)) (Moussaïd 2010)
 	float child_share <- 0.4;              // udział grup 2+ z dzieckiem [założenie]
 	float speed_factor_child <- 0.8;       // mnożnik prędkości dziecka (Rygelová 2023)
@@ -496,18 +498,19 @@ global {
 	float bench_detour_m_aided <- 20.0;
 	float bench_sun_default <- 0.5;        // udział słońca strefy bez pól sun_summer / sun_spring
 	float dwell_mismatch_factor <- 0.5;    // T2: udział odzysku od rest_threshold do rest_target przy niedopasowaniu
-	float utci_heat_threshold <- 26.0;     // T3: zmęczenie × (1 + k × max(0, UTCI - próg))
+	float utci_heat_threshold <- 26.0;     // T3: zmęczenie × (1 + k × max(0, UTCI - próg)); 26 °C = dolna granica
+	                                       // „moderate heat stress” UTCI (Bröde i in. 2012)
 	float k_heat_regular <- 0.004;
 	float k_heat_frail <- 0.008;
 	float k_heat_aided <- 0.015;
 	float path_shade_default <- 0.0;       // udział cienia odcinka bez pola shade / shade_leafless
 	bool thermal_export <- false;          // thermal_results.csv
 	// T5 (R1 przeglądu ABM 7.12): koszt trasy w słońcu (Melnikov i in. 2022); wymaga thermal_on; jak port
-	// długość postrzegana = L · (1 + (β − 1) · s), s = 1 − (1 − ρ) · cień odcinka; β = 1 -> bez zmian
+	// długość postrzegana = L · (1 + (β − 1) · s), s = 1 − ρ · cień odcinka (Melnikov 2022); β = 1 -> bez zmian
 	bool route_sun_on <- false;
 	float route_sun_beta <- 1.0;           // β słońca (Singapur 1,16); PR-b a: do kalibracji z Z8
 	float route_sun_beta_older <- -1.0;    // β starszych (frail, aided); < 0 = jak route_sun_beta
-	float route_sun_tree_rho <- 0.5;       // ρ: cień drzewa liczy się jak ρ słońca [założenie]
+	float route_sun_tree_rho <- 0.5;       // ρ: odcinek w cieniu drzewa liczy się jak (1 − ρ) słońca (Melnikov i in. 2022, E[ρ] = 0,5)
 	float route_sun_walk_w <- 1.0;         // spacer bez celu: logit −(β − 1) · s · walk_w
 	float route_sun_min_dutci <- 0.5;      // słońce „jest”, gdy UTCI słońce − cień > tyle °C
 	// T6 (R3 przeglądu): cień wydłuża pobyt na ławce (Nguyen i in. 2026; Li 2024)
@@ -629,6 +632,8 @@ global {
 		"szczytnicki"::0.378, "zachodni"::0.413];   // 65+ w 900 m × skłonność do spaceru (GUS BCL 2023)
 	string visit_share_ref <- "5b";         // cel share: "5b" = średnia s(t) z 5b w oknie dnia; "share" = bank_present_share
 	float visit_stay_factor_older <- 1.0;
+	// sekcja C2 (12.12): średni pobyt w 5c w minutach (Ma, Brindley i Lange 2024; wrażliwość 30–90); −1 = bank_mean_stay
+	float visit_stay_min <- 60.0;
 	float visit_propensity_sigma <- 0.5;    // a_i lognormalny, średnia 1 (W-d) [założenie]
 	string visit_day_type <- "workday";     // workday | free (W-f)
 	list<float> visit_avail_workday <- [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4,
@@ -699,8 +704,8 @@ global {
 	// Z11: tryb przechodzących (biegacze, rowerzyści); 0 = wszyscy idą pieszo jak dotąd
 	float through_run_share <- 0.0;        // udział biegaczy wśród przechodzących
 	float through_bike_share <- 0.0;       // udział rowerzystów wśród przechodzących
-	float speed_factor_run <- 1.0;         // mnożnik prędkości biegacza (ok. 2,3)
-	float speed_factor_bike <- 1.0;        // mnożnik prędkości rowerzysty (ok. 4)
+	float speed_factor_run <- 1.0;         // mnożnik prędkości biegacza (ok. 2,3; Smyth i Lawlor 2021)
+	float speed_factor_bike <- 1.0;        // mnożnik prędkości rowerzysty (ok. 4; Pazdan i Kieć 2023)
 	float fatigue_factor_run <- 1.0;       // mnożnik zmęczenia na metr – biegacze (1 = jak pieszy)
 	float fatigue_factor_bike <- 1.0;      // mnożnik zmęczenia na metr – rowerzyści (1 = jak pieszy)
 	bool fast_regular_only <- false;       // true = biegacze/rowerzyści tylko wśród profilu regular
@@ -958,12 +963,12 @@ global {
 		shade_track <- thermal_active and (route_sun_on or shade_export);
 	}
 
-	// T5: nasłonecznienie odcinka s = 1 − (1 − ρ) · cień
+	// T5: nasłonecznienie odcinka s = 1 − ρ · cień (cień drzewa = (1 − ρ) słońca, Melnikov 2022)
 	float th_edge_sun(int a, int b) {
 		string key <- string(min(a, b)) + "_" + string(max(a, b));
 		float sh <- path_shade_default;
 		if th_edge_shade contains_key key { sh <- th_leaf_on ? th_edge_shade[key][0] : th_edge_shade[key][1]; }
-		return 1.0 - (1.0 - route_sun_tree_rho) * sh;
+		return 1.0 - route_sun_tree_rho * sh;
 	}
 
 	bool th_sun_up {
@@ -1708,7 +1713,8 @@ global {
 	}
 
 	float visit_mu (string prof, float t) {
-		float mu <- 1.0 / (bank_mean_stay * (prof = "older" ? visit_stay_factor_older : 1.0));
+		float stay <- visit_stay_min < 0 ? float(bank_mean_stay) : visit_stay_min * 60.0 / cycle_seconds;
+		float mu <- 1.0 / (stay * (prof = "older" ? visit_stay_factor_older : 1.0));
 		int h <- int(t) mod 24;
 		if visit_heat_stay_on and visit_weather_on and thermal_active and (th_rows contains_key h) and (th_t_typ contains_key h) {
 			float k <- prof = "older" ? visit_heat_slope_older : visit_heat_slope;

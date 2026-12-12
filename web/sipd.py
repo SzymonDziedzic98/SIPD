@@ -175,7 +175,10 @@ DEFAULTS = {
     # reszta idzie z nim; dzieci dodawane ponad compat_N, nie grają; członkowie nie grają ze sobą;
     # źródła i założenia: doktorat/profile_agentow/grupy_i_dzieci_propozycja_2026-12-02.md
     "group_on": False,
-    "group_size_shares": "0.34,0.30,0.18,0.12,0.06",  # udział jednostek o wielkości 1, 2, 3, 4, 5 osób
+    # Sekcja C3 (źródła 12.12): udział jednostek o wielkości 1..5 osób: ok. 24% osób samych (Pérez-Tejera i in. 2018,
+    # Barcelona: 21%), dwójki dominują wśród grup (Whyte 1980: 60–71%), jednostki jak Moussaïd i in. 2010 (46/37/10/4/3%);
+    # poprzedni wektor "0.34,0.30,0.18,0.12,0.06" zostaje jako wariant wrażliwości (moduł 7 domyślnie wyłączony)
+    "group_size_shares": "0.45,0.35,0.10,0.06,0.04",
     "group_speed_penalty": 0.03,       # prędkość grupy × (1 - kara × (n - 1)) (Moussaïd 2010: -0,04 m/s na osobę)
     "child_share": 0.4,                # udział grup 2+ z dzieckiem (1 dziecko w parze, 1–2 w grupie 3+) [założenie]
     "speed_factor_child": 0.8,         # mnożnik prędkości dziecka (6 lat 1,13 m/s, Rygelová 2023)
@@ -245,7 +248,10 @@ DEFAULTS = {
                                         # "" = bez; wartości z tabele_wejsciowe_5c.py (spis 2021 × GUS BCL 2023)
     "visit_share_ref": "5b",            # cel share: "5b" = średnia s(t) z 5b w oknie dnia (ta sama średnia liczba osób
                                         # co w 5b, osobno zwykli i starsi); "share" = bank_present_share wprost
-    "visit_stay_factor_older": 1.0,     # średni pobyt starszych × bank_mean_stay [założenie]
+    "visit_stay_factor_older": 1.0,     # średni pobyt starszych × średni pobyt [założenie]
+    # Sekcja C2 (źródła 12.12): średni pobyt w 5c w minutach; 60 min (Ma, Brindley i Lange 2024; wrażliwość 30–90);
+    # −1 = bank_mean_stay w cyklach (jak przed 12.12). Bank bez 5c (TGIS, Cities) dalej używa bank_mean_stay = 1000.
+    "visit_stay_min": 60.0,
     "visit_propensity_sigma": 0.5,      # a_i ~ lognormalny, średnia 1 (W-d) [założenie; wrażliwość 0–1]
     "visit_day_type": "workday",        # "workday" | "free": dostępność czasowa G (W-f); w wolny G = 1
     # G w dzień roboczy (godziny 0–23) [założenie: ok. 60% dorosłych 20–64 pracuje 8–16, GUS BCL 2023 do sprawdzenia]
@@ -298,8 +304,10 @@ DEFAULTS = {
     # Z11: tryb przechodzących (biegacze, rowerzyści); 0 = wszyscy idą pieszo jak dotąd
     "through_run_share": 0.0,          # udział biegaczy wśród przechodzących
     "through_bike_share": 0.0,         # udział rowerzystów wśród przechodzących
-    "speed_factor_run": 1.0,           # mnożnik prędkości biegacza (ok. 2,3)
-    "speed_factor_bike": 1.0,          # mnożnik prędkości rowerzysty (ok. 4)
+    "speed_factor_run": 1.0,           # mnożnik prędkości biegacza (ok. 2,3 ≈ 11 km/h; Smyth i Lawlor 2021, Strava:
+                                       # 9,8–10,9 km/h w treningu maratończyków, więc górna granica)
+    "speed_factor_bike": 1.0,          # mnożnik prędkości rowerzysty (ok. 4 ≈ 19 km/h; Pazdan i Kieć 2023, Kraków:
+                                       # 18,6 km/h na ciągach pieszo-rowerowych)
     "fatigue_factor_run": 1.0,         # mnożnik zmęczenia na metr – biegacze (1 = jak pieszy)
     "fatigue_factor_bike": 1.0,        # mnożnik zmęczenia na metr – rowerzyści (1 = jak pieszy)
     "fast_regular_only": False,        # True = biegacze/rowerzyści tylko wśród profilu regular (frail/aided idą)
@@ -334,18 +342,19 @@ DEFAULTS = {
     # T2: odpoczynek w strefie niedopasowanej (dopasowanie < 0,5) kończy się wcześniej
     "dwell_mismatch_factor": 0.5,      # udział odzysku od rest_threshold do rest_target (1 = bez T2)
     # T3: zmęczenie × (1 + k × max(0, UTCI - utci_heat_threshold)); UTCI na odcinku wg cienia (pole shade)
-    "utci_heat_threshold": 26.0,
+    "utci_heat_threshold": 26.0,           # dolna granica „moderate heat stress” UTCI 26–32 °C (Bröde i in. 2012)
     "k_heat_regular": 0.004,
     "k_heat_frail": 0.008,
     "k_heat_aided": 0.015,
     "path_shade_default": 0.0,         # udział cienia odcinka bez pola shade (latem) / shade_leafless (bez liści)
     "thermal_export": False,           # thermal_results.csv
     # T5 (R1 przeglądu ABM 7.12): koszt trasy w słońcu (Melnikov i in. 2022, Sci Rep 12:2441); wymaga thermal_on
-    # długość postrzegana = L · (1 + (β − 1) · s), s = 1 − (1 − ρ) · cień odcinka; β = 1 -> bez zmian
+    # długość postrzegana = L · (1 + (β − 1) · s), s = 1 − ρ · cień odcinka (Melnikov 2022); β = 1 -> bez zmian
     "route_sun_on": False,
     "route_sun_beta": 1.0,             # β słońca (Singapur 1,16); PR-b a: do kalibracji z Z8, domyślnie 1
     "route_sun_beta_older": -1.0,      # β starszych (frail, aided); < 0 = jak route_sun_beta (wiosną hipoteza < 1)
-    "route_sun_tree_rho": 0.5,         # ρ: cień drzewa liczy się jak ρ słońca [założenie, do sprawdzenia w źródle]
+    "route_sun_tree_rho": 0.5,         # ρ: ulga cienia drzewa względem cienia budynku; odcinek w cieniu drzewa liczy się
+                                       # jak (1 − ρ) słońca (Melnikov i in. 2022, ryc. 3f: E[ρ] = 0,50)
     "route_sun_walk_w": 1.0,           # spacer bez celu: logit −(β − 1) · s · walk_w (0 = tylko drogi do ławek i celów)
     "route_sun_min_dutci": 0.5,        # słońce „jest”, gdy UTCI słońce − cień > tyle °C (noc i zmierzch: bez T5)
     # T6 (R3 przeglądu): cień wydłuża pobyt na ławce (Nguyen i in. 2026: ×1–3,5; Li 2024: starsi optimum 60%)
@@ -389,7 +398,8 @@ DEFAULTS = {
     # ile cykli para nie może zagrać ponownie (życie agenta game w PD.gaml = 10); 0 = bez blokady
     "pair_cooldown": 10,
     "kin_export": False,               # family_timeseries.csv
-    "vision_radius": 10,
+    "vision_radius": 10,               # rdzeń zgodności 30 m: rozpoznanie osoby za dnia do ok. 22 m, twarz bezkształtna
+                                       # od ok. 35 m (Fotios, Yang i Uttley 2015, s. 558–560)
     "world_size": 10,
     "payoff_R": 5.0, "payoff_P": 1.0, "payoff_T": 9.0, "payoff_S": 0.0,
     "game_type": "PD",
@@ -2424,11 +2434,11 @@ class ThermalEnv:
 
     # --- T5 (R1 przeglądu): koszt trasy w słońcu -----------------------
     def edge_sun(self, a, b):
-        """T5: nasłonecznienie odcinka s = 1 − (1 − ρ) · cień (cień drzewa liczy się jak ρ słońca)."""
+        """T5: nasłonecznienie odcinka s = 1 − ρ · cień (cień drzewa liczy się jak (1 − ρ) słońca, Melnikov 2022)."""
         P = self.model.p
         sh = self.edge_shade.get((min(a, b), max(a, b)))
         shade = P.path_shade_default if sh is None else (sh[0] if self.leaf_on else sh[1])
-        return 1.0 - (1.0 - P.route_sun_tree_rho) * shade
+        return 1.0 - P.route_sun_tree_rho * shade
 
     def sun_up(self):
         return self.utci_sun - self.utci_shade > self.model.p.route_sun_min_dutci
@@ -3332,7 +3342,8 @@ class Model:
     def visit_mu(self, prof, t):
         """Intensywność wyjścia na cykl; W-i (S): upał skraca cały pobyt (względem dnia typowego)."""
         P = self.p
-        mu = 1.0 / (P.bank_mean_stay * (P.visit_stay_factor_older if prof == "older" else 1.0))
+        stay = P.bank_mean_stay if P.visit_stay_min < 0 else P.visit_stay_min * 60.0 / P.cycle_seconds
+        mu = 1.0 / (stay * (P.visit_stay_factor_older if prof == "older" else 1.0))
         if P.visit_heat_stay_on:
             ta = self.visit_ta(int(t) % 24)
             if ta is not None:
@@ -7138,7 +7149,10 @@ def t_visit_agent_heat_shortens_stay():
     typ, hot = _rest_model(thermal_scenario="typowy", **kw), _rest_model(thermal_scenario="upal", **kw)
     off = _rest_model(thermal_scenario="upal", visit_heat_stay_on=False, **kw)
     c15 = 15.5
-    assert abs(typ.visit_mu("regular", c15) - 1.0 / typ.p.bank_mean_stay) < 1e-15   # dzień typowy: bez zmiany
+    stay = typ.p.visit_stay_min * 60.0 / typ.p.cycle_seconds                      # C2: pobyt 5c w minutach
+    assert abs(typ.visit_mu("regular", c15) - 1.0 / stay) < 1e-15                  # dzień typowy: bez zmiany
+    old = _rest_model(thermal_scenario="typowy", visit_stay_min=-1.0, **kw)        # −1 = bank_mean_stay (przed 12.12)
+    assert abs(old.visit_mu("regular", c15) - 1.0 / old.p.bank_mean_stay) < 1e-15
     assert hot.visit_mu("older", c15) > hot.visit_mu("regular", c15) > off.visit_mu("regular", c15)
 
 
