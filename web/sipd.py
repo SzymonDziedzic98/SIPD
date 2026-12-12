@@ -77,6 +77,9 @@ DEFAULTS = {
     "evolution_interval": 100,
     "fermi_k": 0.5,
     "mutation_rate": 0.0,
+    # G1 (lektura 12.12): reguła i tryb aktualizacji strategii; domyślne = dotychczasowy model
+    "update_rule": "fermi",            # "fermi" (losowy sąsiad, P Fermiego) | "imitate_best" (najlepszy sąsiad, deterministycznie)
+    "update_timing": "sync",           # "sync" (decyzje na starych charakterach) | "async" (losowa kolejność, zmiana od razu)
     "evolvable_characters": ["TFT", "ALLC", "ALLD", "FTFT", "TF2T", "GRIM", "WSLS"],
     "well_mixed": False,
     "timeseries_export": False,
@@ -428,6 +431,8 @@ GUI_PARAMETERS = [
         ("evolution_interval", "Co ile cykli"),
         ("fermi_k", "Szum selekcji K (Fermi)"),
         ("mutation_rate", "Prawdopodobieństwo mutacji"),
+        ("update_rule", "Reguła aktualizacji (fermi / imitate_best)"),
+        ("update_timing", "Tryb aktualizacji (sync / async)"),
         ("evolvable_characters", "Charaktery podlegające ewolucji"),
         ("well_mixed", "Populacja dobrze wymieszana (bez przestrzeni)"),
     ]),
@@ -1472,6 +1477,37 @@ class Player:
         else:
             pool = m.players_within(self, m.p.vision_radius)
         return m.rng.choice(pool) if pool else None
+
+    def best_model_choice(self):
+        """G1 "imitate_best": najlepszy (max π) sąsiad w zasięgu widzenia (well_mixed: cała populacja;
+        przy kin_imitation_bias - krewni); przejęcie tylko, gdy π_best > π_self; remisy losowo."""
+        m = self.model
+        P = m.p
+        if self.flip(P.mutation_rate):
+            return m.rng.choice(P.evolvable_characters)
+        pool = None
+        if P.kin_on and P.kin_imitation_bias > 0 and self.flip(P.kin_imitation_bias):
+            pool = self.relatives() or None
+        if pool is None:
+            pool = ([q for q in m.players if q is not self and q.in_park] if P.well_mixed
+                    else m.players_within(self, P.vision_radius))
+        if self.window_games == 0:
+            return self.character
+        cand = [(q.compute_pi(), q) for q in pool
+                if q.character in P.evolvable_characters and q.window_games > 0]
+        if not cand:
+            return self.character
+        best = max(v for v, _ in cand)
+        if best <= self.compute_pi():
+            return self.character
+        tops = [q for v, q in cand if v == best]
+        return (tops[0] if len(tops) == 1 else m.rng.choice(tops)).character
+
+    def update_choice(self):
+        """G1: jedna decyzja ewolucyjna wg update_rule (domyślnie dotychczasowy Fermi)."""
+        if self.model.p.update_rule == "imitate_best":
+            return self.best_model_choice()
+        return self.evolution_choice(self.pick_model())
 
     def evolution_choice(self, model):
         P = self.model.p
@@ -2595,6 +2631,10 @@ class Model:
             P.payoff_T, P.payoff_R, P.payoff_P, P.payoff_S = P.b, P.b - P.c, 0.0, -P.c
             self.warnings.append("Gra dawcy: T=%s R=%s P=0 S=%s (T, R, P, S z GUI zignorowane)."
                                  % (P.payoff_T, P.payoff_R, P.payoff_S))
+        if P.update_rule not in ("fermi", "imitate_best"):
+            raise ModelError("update_rule musi być fermi albo imitate_best: %s" % P.update_rule)
+        if P.update_timing not in ("sync", "async"):
+            raise ModelError("update_timing musi być sync albo async: %s" % P.update_timing)
         if P.kin_on and not P.evolution_on:
             raise ModelError("Moduł 3 (kin_on) wymaga evolution_on = true - bez ewolucji pokrewieństwo "
                              "nie wpływa na nic.")
@@ -4357,14 +4397,22 @@ class Model:
 
     def evolution_step(self):
         # synchronicznie: decyzje na starych charakterach i π, potem zmiana; okna zerowane u wszystkich
+        # G1 update_timing "async": losowa kolejność, każda zmiana widoczna od razu dla kolejnych decyzji
         evolvable = self.p.evolvable_characters
-        decisions = [(p, p.evolution_choice(p.pick_model())) for p in self.players
-                     if p.character in evolvable and p.in_park]
         if self.p.kin_on:
             allc0 = self.share_of("ALLC")
             sxy, sxx = KinStats._within(self.kin_stats.blk_all)
-        for p, new_char in decisions:
-            p.change_character(new_char)
+        if self.p.update_timing == "async":
+            order = [p for p in self.players if p.character in evolvable and p.in_park]
+            self.rng.shuffle(order)
+            for p in order:
+                if p.character in evolvable:
+                    p.change_character(p.update_choice())
+        else:
+            decisions = [(p, p.update_choice()) for p in self.players
+                         if p.character in evolvable and p.in_park]
+            for p, new_char in decisions:
+                p.change_character(new_char)
         if self.p.kin_on:
             # test Hamiltona w interwale: znak zmiany udziału ALLC vs znak (r̂_k·b - c)
             d = self.share_of("ALLC") - allc0
@@ -5465,6 +5513,40 @@ def t_evolution_step():
     assert learner.character == "QLEARN"
     assert all(p.window_games == 0 for p in m.players)
     assert sum(p.character == "ALLD" for p in m.players) >= 5
+
+
+def t_update_imitate_best():
+    # G1: najlepszy sąsiad przejmowany deterministycznie; gorszy lub równy - nie
+    m = _test_model(evolution_on=True, well_mixed=True, mutation_rate=0.0, update_rule="imitate_best")
+    me = m.create_player("ALLC", window_payoff=30.0, window_games=10)
+    m.create_player("TFT", window_payoff=40.0, window_games=10)
+    m.create_player("ALLD", window_payoff=50.0, window_games=10)
+    m.create_player("QLEARN", window_payoff=90.0, window_games=10)   # nie podlega ewolucji - pomijany
+    assert all(me.update_choice() == "ALLD" for _ in range(50))
+    top = m.create_player("GRIM", window_payoff=95.0, window_games=10)
+    assert top.update_choice() == "GRIM"
+
+
+def t_update_async_sees_changes():
+    # G1: async - zmiana widoczna od razu; sync - decyzje na starych charakterach
+    for timing in ("sync", "async"):
+        m = _test_model(evolution_on=True, well_mixed=True, mutation_rate=0.0, update_rule="imitate_best",
+                        update_timing=timing)
+        for _ in range(5):
+            m.create_player("ALLC", window_payoff=0.0, window_games=10)
+        m.create_player("ALLD", window_payoff=90.0, window_games=10)
+        m.evolution_step()
+        assert sum(p.character == "ALLD" for p in m.players) == 6
+        assert all(p.window_games == 0 for p in m.players)
+
+
+def t_update_params_validated():
+    for bad in (dict(update_rule="moran"), dict(update_timing="random")):
+        try:
+            _test_model(**bad)
+        except ModelError:
+            continue
+        raise AssertionError(bad)
 
 
 def t_well_mixed_pairing():

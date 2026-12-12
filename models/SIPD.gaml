@@ -143,6 +143,9 @@ global {
 	int evolution_interval <- 100;   // co ile cykli
 	float fermi_k <- 0.5;            // szum selekcji K
 	float mutation_rate <- 0.0;
+	// G1 (lektura 12.12): reguła i tryb aktualizacji; domyślne = dotychczasowy model
+	string update_rule <- "fermi";     // "fermi" (losowy sąsiad, P Fermiego) | "imitate_best" (najlepszy sąsiad)
+	string update_timing <- "sync";    // "sync" (decyzje na starych charakterach) | "async" (losowa kolejność, zmiana od razu)
 	list<string> evolvable_characters <- ["TFT", "ALLC", "ALLD", "FTFT", "TF2T", "GRIM", "WSLS"];
 	bool well_mixed <- false;        // kontrola: pary i modele losowane z całej populacji, bez przestrzeni
 	int nb_character_changes <- 0;
@@ -172,8 +175,10 @@ global {
 
 	action evolution_step {
 		map<player, string> decisions <- map<player, string>([]);
-		loop p over: player where (each.character in evolvable_characters and each.in_park) {
-			decisions[p] <- p.evolution_choice(p.pick_model());
+		if update_timing != "async" {
+			loop p over: player where (each.character in evolvable_characters and each.in_park) {
+				decisions[p] <- p.update_choice();
+			}
 		}
 		float allc0 <- 0.0;
 		float sxy_k <- 0.0;
@@ -185,9 +190,19 @@ global {
 				sxx_k <- blk_all[4] - blk_all[1] * blk_all[1] / blk_all[0];
 			}
 		}
-		loop p over: decisions.keys {
-			string new_char <- decisions[p];
-			ask p { do change_character(new_char); }
+		if update_timing = "async" {
+			// G1 async: losowa kolejność, każda zmiana widoczna od razu dla kolejnych decyzji
+			list<player> order <- shuffle(player where (each.character in evolvable_characters and each.in_park));
+			loop p over: order {
+				if p.character in evolvable_characters {
+					ask p { do change_character(update_choice()); }
+				}
+			}
+		} else {
+			loop p over: decisions.keys {
+				string new_char <- decisions[p];
+				ask p { do change_character(new_char); }
+			}
 		}
 		if kin_on {
 			// test Hamiltona w interwale: znak zmiany udziału ALLC vs znak (r̂_k·b − c)
@@ -3630,6 +3645,35 @@ species player skills: [moving] {
 		return empty(pool) ? nil : one_of(pool);
 	}
 
+	// G1 "imitate_best": najlepszy (max π) sąsiad w zasięgu (well_mixed: cała populacja; przy kin_imitation_bias
+	// krewni); przejęcie tylko, gdy π_best > π_self; remisy losowo
+	string best_model_choice {
+		if flip(mutation_rate) { return one_of(evolvable_characters); }
+		list<player> pool <- [];
+		bool kin_pool <- false;
+		if kin_on and kin_imitation_bias > 0 and flip(kin_imitation_bias) {
+			pool <- relatives();
+			kin_pool <- !empty(pool);
+		}
+		if !kin_pool {
+			pool <- well_mixed ? (list(player) - self) : ((player at_distance(vision_radius)) - [self]);
+			if bank_active or well_mixed { pool <- pool where each.in_park; }
+		}
+		if window_games = 0 { return character; }
+		list<player> cand <- pool where (each.character in evolvable_characters and each.window_games > 0);
+		if empty(cand) { return character; }
+		float best <- max(cand collect each.compute_pi());
+		if best <= compute_pi() { return character; }
+		list<player> tops <- cand where (each.compute_pi() = best);
+		return (length(tops) = 1 ? first(tops) : one_of(tops)).character;
+	}
+
+	// G1: jedna decyzja ewolucyjna wg update_rule (domyślnie dotychczasowy Fermi)
+	string update_choice {
+		if update_rule = "imitate_best" { return best_model_choice(); }
+		return evolution_choice(pick_model());
+	}
+
 	// nowy charakter po kroku ewolucji (albo obecny); bez skutków ubocznych poza losowaniem
 	string evolution_choice(player mdl) {
 		if flip(mutation_rate) { return one_of(evolvable_characters); }
@@ -4628,6 +4672,8 @@ experiment PD type: gui {
 	parameter "Co ile cykli" var: evolution_interval min: 1 category: "Moduł 2 – ewolucja";
 	parameter "Szum selekcji K (Fermi)" var: fermi_k min: 0.001 category: "Moduł 2 – ewolucja";
 	parameter "Prawdopodobieństwo mutacji" var: mutation_rate min: 0.0 max: 1.0 category: "Moduł 2 – ewolucja";
+	parameter "Reguła aktualizacji (G1)" var: update_rule among: ["fermi", "imitate_best"] category: "Moduł 2 – ewolucja";
+	parameter "Tryb aktualizacji (G1)" var: update_timing among: ["sync", "async"] category: "Moduł 2 – ewolucja";
 	parameter "Populacja dobrze wymieszana (bez przestrzeni)" var: well_mixed category: "Moduł 2 – ewolucja";
 	parameter "Rdzeń zgodności (compat_core)" var: compat_core category: "Etap 1 – zgodność";
 	parameter "Liczebność rdzenia N" var: compat_N min: 2 category: "Etap 1 – zgodność";
@@ -5957,6 +6003,28 @@ experiment test_evolution_step type: test {
         assert first(learners).character = "QLEARN";
         assert empty(player where (each.window_games != 0));
         assert length(player where (each.character = "ALLD")) >= 5;
+    }
+}
+
+experiment test_update_rules type: test {
+    test "G1 imitate_best: najlepszy sąsiad przejmowany; sync i async dają pełne przejęcie" {
+        evolution_on <- true;
+        well_mixed <- true;
+        mutation_rate <- 0.0;
+        update_rule <- "imitate_best";
+        create player with: [character::"ALLC", window_payoff::30.0, window_games::10] number: 1 returns: me;
+        create player with: [character::"TFT", window_payoff::40.0, window_games::10] number: 1;
+        create player with: [character::"ALLD", window_payoff::50.0, window_games::10] number: 1;
+        create player with: [character::"QLEARN", window_payoff::90.0, window_games::10] number: 1;
+        int bad <- 0;
+        loop i from: 1 to: 50 {
+            if first(me).update_choice() != "ALLD" { bad <- bad + 1; }
+        }
+        assert bad = 0;
+        update_timing <- "async";
+        ask world { do evolution_step(); }
+        assert length(player where (each.character = "ALLD")) = 3;
+        assert empty(player where (each.window_games != 0));
     }
 }
 
