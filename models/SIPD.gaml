@@ -514,6 +514,9 @@ global {
 	bool dwell_shade_on <- false;
 	float dwell_shade_max <- 2.0;          // mnożnik pobytu przy pełnym komforcie (wrażliwość 1–3,5)
 	float dwell_shade_opt_older <- 0.6;    // starsi: komfort max przy tym udziale cienia ławki
+	// G3 NS4 (Nikolopoulou i Steemers 2003): komfort T6 = najlepsza strefa w promieniu (m, linia prosta); 0 = ta ławka
+	float dwell_reach_m <- 0.0;
+	map<int, list<int>> th_reach <- [];    // NS4: węzeł ławki -> strefy w zasięgu (pamięć podręczna)
 	bool shade_export <- false;            // shade_results.csv (T5, T6)
 	bool route_ready <- false;             // T5: tablice dróg gotowe (po celach Modułu 6)
 	string route_key <- "";                // T5: (liście, słońce) bieżących tablic
@@ -605,6 +608,14 @@ global {
 	float visit_heat_t <- 25.0;
 	float visit_heat_slope <- 0.03;
 	float visit_heat_slope_older <- 0.06;
+	// G3 TG2 (Togo 2005): progi f osobno dla starszych (frail, aided); −1 = jak wszyscy
+	float visit_cold_t <- 20.0;            // próg zimna f (dotąd stałe 20 °C)
+	float visit_cold_t_older <- -1.0;
+	float visit_heat_t_older <- -1.0;
+	// G3 NK2 (Nikolopoulou 2001): progi f dla Ta scenariusza + adapt_slope · (T6 − T6 dnia typowego); −999 = wył.
+	float visit_t_ref6 <- -999.0;
+	float visit_t_ref6_typ <- -999.0;
+	float visit_adapt_slope <- 0.33;
 	// --- Moduł 5c: każdy agent sam decyduje o wejściu (visit_mode = "agent"; wymaga bank_on i visit_profile_on) ---
 	// wejście z domu: p = 1 − exp(−λ_i(t)), λ_i = λ₀_g · a_i · H_g(h) · S(m) · W_g(Ta) · G_g(dzień, h) · D_g(t) · X_płeć;
 	// wyjście: p = 1 − exp(−μ(t)), μ = 1 / pobyt_g, przy upale × 1 / W_stay (jak w porcie)
@@ -937,6 +948,12 @@ global {
 		}
 		if dwell_shade_on and (dwell_shade_max < 1.0 or dwell_shade_opt_older <= 0 or dwell_shade_opt_older > 1) {
 			error "T6: dwell_shade_max >= 1, dwell_shade_opt_older w (0, 1].";
+		}
+		if dwell_reach_m < 0 or (dwell_reach_m > 0 and !dwell_shade_on) {
+			error "NS4: dwell_reach_m >= 0, a > 0 wymaga dwell_shade_on = true.";
+		}
+		if (visit_t_ref6 > -999.0) != (visit_t_ref6_typ > -999.0) {
+			error "NK2: podaj oba visit_t_ref6 i visit_t_ref6_typ (albo żadnego).";
 		}
 		shade_track <- thermal_active and (route_sun_on or shade_export);
 	}
@@ -1579,14 +1596,31 @@ global {
 		list<float> hours <- older ? visit_hour_factors_older : visit_hour_factors;
 		float f <- visit_month_factors[(thermal_month - 1) mod 12] * hours[h];
 		if visit_weather_on and thermal_active and (th_rows contains_key h) and (th_t_typ contains_key h) {
-			f <- f * visit_weather(th_rows[h][0], older) / visit_weather(th_t_typ[h], older);
+			f <- f * visit_weather_s(th_rows[h][0], older, true) / visit_weather(th_t_typ[h], older);
 		}
 		return min(1.0, bank_present_share * f);
 	}
 
 	float visit_weather (float ta, bool older) {
+		return visit_weather_s(ta, older, false);
+	}
+
+	// G3: progi krzywej f [zimno, upał]; TG2 osobne dla starszych; NK2 przesunięcie tylko dla Ta scenariusza
+	list<float> visit_thresholds (bool older, bool scen) {
+		float tc <- (older and visit_cold_t_older >= 0) ? visit_cold_t_older : visit_cold_t;
+		float tw <- (older and visit_heat_t_older >= 0) ? visit_heat_t_older : visit_heat_t;
+		if scen and visit_t_ref6 > -999.0 {
+			float d <- visit_adapt_slope * (visit_t_ref6 - visit_t_ref6_typ);
+			tc <- tc + d;
+			tw <- tw + d;
+		}
+		return [tc, tw];
+	}
+
+	float visit_weather_s (float ta, bool older, bool scen) {
 		float heat <- older ? visit_heat_slope_older : visit_heat_slope;
-		return max(0.05, 1.0 - visit_cold_slope * max(0.0, 20.0 - ta)) * max(0.05, 1.0 - heat * max(0.0, ta - visit_heat_t));
+		list<float> tt <- visit_thresholds(older, scen);
+		return max(0.05, 1.0 - visit_cold_slope * max(0.0, tt[0] - ta)) * max(0.05, 1.0 - heat * max(0.0, ta - tt[1]));
 	}
 
 	float bank_q_return (float sh, float q_leave) {
@@ -1662,7 +1696,7 @@ global {
 		list<float> hours <- prof = "regular" ? visit_hour_factors : (prof = "older" ? visit_hour_factors_older : visit_hour_factors_youth);
 		float f <- visit_month_factors[(thermal_month - 1) mod 12] * hours[h];
 		if visit_weather_on and thermal_active and (th_rows contains_key h) and (th_t_typ contains_key h) {
-			f <- f * visit_weather(th_rows[h][0], prof = "older") / visit_weather(th_t_typ[h], prof = "older");
+			f <- f * visit_weather_s(th_rows[h][0], prof = "older", true) / visit_weather(th_t_typ[h], prof = "older");
 		}
 		if visit_day_type = "workday" {
 			float g <- prof = "regular" ? visit_avail_workday[h] : (prof = "older" ? visit_avail_workday_older[h] : visit_avail_workday_child[h]);
@@ -1678,8 +1712,8 @@ global {
 		int h <- int(t) mod 24;
 		if visit_heat_stay_on and visit_weather_on and thermal_active and (th_rows contains_key h) and (th_t_typ contains_key h) {
 			float k <- prof = "older" ? visit_heat_slope_older : visit_heat_slope;
-			float w0 <- max(0.3, 1.0 - k * max(0.0, th_rows[h][0] - visit_heat_t));
-			float w1 <- max(0.3, 1.0 - k * max(0.0, th_t_typ[h] - visit_heat_t));
+			float w0 <- max(0.3, 1.0 - k * max(0.0, th_rows[h][0] - visit_thresholds(prof = "older", true)[1]));
+			float w1 <- max(0.3, 1.0 - k * max(0.0, th_t_typ[h] - visit_thresholds(prof = "older", false)[1]));
 			mu <- mu * w1 / w0;
 		}
 		return mu;
@@ -4138,6 +4172,22 @@ species player skills: [moving] {
 
 	// T6: mnożnik pobytu 1 + (max − 1) · h (chcę cienia: udział cienia, starsi optimum; chcę słońca: udział słońca)
 	float th_dwell_mult (int v) {
+		float h <- th_dwell_comfort(v);
+		if dwell_reach_m > 0 {
+			if !(world.th_reach contains_key v) {
+				list<int> rz <- [v];
+				loop u over: rest_zones {
+					if u != v and (nodes[u] distance_to nodes[v]) <= dwell_reach_m { rz <+ u; }
+				}
+				world.th_reach[v] <- rz;
+			}
+			loop u over: world.th_reach[v] { h <- max(h, th_dwell_comfort(u)); }
+		}
+		return 1.0 + (dwell_shade_max - 1.0) * h;
+	}
+
+	// T6 komfort strefy (G3: wydzielone dla NS4)
+	float th_dwell_comfort (int v) {
 		float sun <- world.th_zone_sun_of(v);
 		float h <- sun;
 		if th_t_air > th_t50 {
@@ -4148,7 +4198,7 @@ species player skills: [moving] {
 				h <- sh;
 			}
 		}
-		return 1.0 + (dwell_shade_max - 1.0) * h;
+		return h;
 	}
 
 	// T6: true = zostaję na ławce po odzysku: dodatek = round((m − 1) × cykle odpoczynku)
@@ -4749,6 +4799,7 @@ experiment PD type: gui {
 	parameter "T6: cień wydłuża pobyt" var: dwell_shade_on category: "Moduł 4b – temperatura i ławki";
 	parameter "T6: mnożnik pobytu max" var: dwell_shade_max min: 1.0 max: 3.5 category: "Moduł 4b – temperatura i ławki";
 	parameter "T6: optimum cienia – starsi" var: dwell_shade_opt_older min: 0.05 max: 1.0 category: "Moduł 4b – temperatura i ławki";
+	parameter "NS4: zasięg wyboru cienia przy ławce (m, 0 = wył.)" var: dwell_reach_m min: 0.0 category: "Moduł 4b – temperatura i ławki";
 	parameter "Eksport shade_results.csv" var: shade_export category: "Moduł 4b – temperatura i ławki";
 	parameter "Hałas (mapa akustyczna 2022)" var: noise_on category: "Moduł 9 – hałas, powietrze, atraktory";
 	parameter "Próg hałasu L0 (dB)" var: noise_l0 category: "Moduł 9 – hałas, powietrze, atraktory";
