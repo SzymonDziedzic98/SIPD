@@ -7602,7 +7602,7 @@ def t_visit_social_judge_rule():
 def t_visit_social_barrier_lowers_older_entries():
     # R5 przy t = 0 (każda wizyta ponad tolerancją): starsi wracają rzadziej, pozostali bez zmiany reguły
     kw = dict(rest_on=True, frail_share=0.3, bank_mean_stay=60, end_cycle=3000, thermal_full_day=False,
-              visit_cap_on=False)
+              visit_cap_on=False, visit_stay_min=-1.0)     # krótkie pobyty w cyklach (C2: domyślnie 60 min)
     a = _visit_model(**kw)
     b = _visit_model(visit_social_on=True, visit_social_tol_mu=0.0, visit_social_tol_sd=0.0, **kw)
     a.run(3000); b.run(3000)
