@@ -167,6 +167,17 @@ DEFAULTS = {
     "bench_empty_detour_aided_m": 10.0,  # L2: to samo dla aided (z laską) [założenie]
     "bench_adjacent_penalty_m": 200.0,   # L3: kara (m) za ławkę, na której trzeba siąść tuż obok obcego
     "bench_export": False,             # bench_results.csv (wiersz = profil × przebieg)
+    # --- Moduł 7: grupy (pary, większe grupy) i dzieci (domyślnie wyłączony) ---
+    # odwiedzający (bez przechodzących) dzieleni na jednostki 1–5 osób; lider decyduje o ruchu,
+    # reszta idzie z nim; dzieci dodawane ponad compat_N, nie grają; członkowie nie grają ze sobą;
+    # źródła i założenia: doktorat/profile_agentow/grupy_i_dzieci_propozycja_2026-12-02.md
+    "group_on": False,
+    "group_size_shares": "0.34,0.30,0.18,0.12,0.06",  # udział jednostek o wielkości 1, 2, 3, 4, 5 osób
+    "group_speed_penalty": 0.03,       # prędkość grupy × (1 - kara × (n - 1)) (Moussaïd 2010: -0,04 m/s na osobę)
+    "child_share": 0.4,                # udział grup 2+ z dzieckiem (1 dziecko w parze, 1–2 w grupie 3+) [założenie]
+    "speed_factor_child": 0.8,         # mnożnik prędkości dziecka (6 lat 1,13 m/s, Rygelová 2023)
+    "fatigue_factor_child": 1.0,       # zmęczenie dziecka × zmęczenie zwykłego dorosłego [założenie]
+    "group_export": False,             # groups_results.csv (wiersz = typ jednostki × przebieg)
     # --- Moduł 5: bank odwiedzających (rotacja; domyślnie wyłączony) ---
     # compat_N = cała pula odwiedzających; w parku średnio bank_present_share z nich, reszta czeka w banku.
     # Wyjście z parku nie kasuje agenta: zachowuje strategię i całą pamięć partnerów.
@@ -367,6 +378,15 @@ GUI_PARAMETERS = [
         ("bench_empty_detour_aided_m", "Nadłożenie do pustej ławki – z laską (m)"),
         ("bench_adjacent_penalty_m", "Kara za miejsce tuż obok obcego (m)"),
         ("bench_export", "Eksport bench_results.csv"),
+    ]),
+    ("Moduł 7 – grupy i dzieci", [
+        ("group_on", "Grupy i dzieci"),
+        ("group_size_shares", "Udział jednostek 1–5 osób"),
+        ("group_speed_penalty", "Spadek prędkości na osobę w grupie"),
+        ("child_share", "Udział grup z dzieckiem (wśród 2+)"),
+        ("speed_factor_child", "Mnożnik prędkości – dziecko"),
+        ("fatigue_factor_child", "Mnożnik zmęczenia – dziecko"),
+        ("group_export", "Eksport groups_results.csv"),
     ]),
     ("Moduł 5 – bank odwiedzających", [
         ("bank_on", "Rotacja odwiedzających (bank)"),
@@ -1072,6 +1092,14 @@ class Player:
         self.park_cycles = 0          # cykle w parku
         self.arrival_energy_sum = 0.0 # suma energii przy wejściach
         self.bench_n = [0, 0, 0, 0]   # Moduł 4c: odpoczynki na ławce pustej / z odstępem / tuż obok obcego / pełnej
+        # Moduł 7: grupy i dzieci (bez wpływu na nic przy group_on = false)
+        self.group_id = -1            # numer jednostki (grupy); -1 = sam
+        self.group_lead = None        # członek: lider, z którym idzie
+        self.grp_adults = []          # lider: dorośli członkowie (bez lidera)
+        self.grp_children = []        # lider: dzieci grupy
+        self.group_factor = 1.0       # lider: mnożnik prędkości grupy względem własnej
+        self.rest_who = None          # lider: członek, którego zmęczenie zatrzymało grupę
+        self.unit_type = None         # "single" | "pair" | "group3" | "with_child" (tylko odwiedzający)
         self.arrivals = 0
         self.trip_start = 0           # przechodzący: cykl początku przejścia
         self.trip_cycles = 0          # suma cykli zakończonych przejść
@@ -1148,7 +1176,7 @@ class Player:
     def apply_character_params(self):
         P = self.model.p
         self.sensitivity = P.movement_sensitivity
-        self.move_speed = P.player_speed * self.speed_factor   # prędkość profilu przeżywa zmianę charakteru
+        self.move_speed = P.player_speed * self.speed_factor * self.group_factor   # profil i grupa przeżywają zmianę charakteru
         if self.character == "AQLEARN":
             self.social_sensitivity = P.social_sensitivity_aqlearn
             self.social_learning_boost = P.social_learning_boost_aqlearn
@@ -1449,7 +1477,7 @@ class Player:
             hop = self.model.dest_next_hop(self.goal_kind, self.goal, self.current_node)
             if hop is not None and hop in candidates:
                 return hop                 # Moduł 6: najkrótsza droga do celu albo wyjścia
-        if self.model.rest_next_hop is not None and self.energy < self.model.p.rest_threshold:
+        if self.model.rest_next_hop is not None and self.need_energy() < self.model.p.rest_threshold:
             if self.model.bench_hops is not None:     # Moduł 4c: droga do wybranej ławki
                 z = self.model.bench_target(self)
                 if z is not None and self.model.thermal is not None and not self.th_seeking:
@@ -1544,8 +1572,26 @@ class Player:
         m = self.model
         if m.dest_hops is not None and self.goal is not None and m.dest_at_goal(self):
             return True
-        return (m.rest_next_hop is not None and self.energy < m.p.rest_threshold
+        return (m.rest_next_hop is not None and self.need_energy() < m.p.rest_threshold
                 and self.current_node in m.rest_zone_set and m.bench_can_sit(self))
+
+    def need_energy(self):
+        """Moduł 7: energia decydująca o odpoczynku – własna albo najniższa w grupie (lider)."""
+        if not (self.grp_adults or self.grp_children):
+            return self.energy
+        return min([self.energy] + [q.energy for q in self.grp_adults] + [c.energy for c in self.grp_children])
+
+    def decider(self):
+        """Moduł 7: kto wybiera ławkę i ocenia ją cieplnie – najbardziej zmęczony dorosły (w odpoczynku: ten,
+        kto zatrzymał grupę), przy dziecku lider."""
+        if not (self.grp_adults or self.grp_children):
+            return self
+        w = self.rest_who if self.resting else min([self] + self.grp_adults + self.grp_children,
+                                                   key=lambda q: q.energy)
+        return w if isinstance(w, Player) else self
+
+    def group_need(self):
+        return 1 + len(self.grp_adults) + len(self.grp_children)
 
     def reflex_wander(self):
         rng = self.model.rng
@@ -1584,6 +1630,8 @@ class Player:
             nearby = m.players_within(self, P.vision_radius)
             if P.fast_play == "exclude":
                 nearby = [q for q in nearby if q.mode == "walk"]
+            if self.group_id >= 0:          # Moduł 7: towarzysze z grupy to nie spotkanie
+                nearby = [q for q in nearby if q.group_id != self.group_id]
         if not nearby:
             return
         self.enemy = m.rng.choice(nearby)
@@ -1605,24 +1653,47 @@ class Player:
     def reflex_rest(self):
         """Moduł 4: True = agent odpoczywa w tym cyklu (stoi i odzyskuje energię, ale gra z sąsiadami)."""
         P, m = self.model.p, self.model
+        grp = self.grp_adults or self.grp_children
         if self.resting:
             end = P.rest_target if self.rest_end is None else self.rest_end
             self.energy = min(P.rest_target, self.energy + self.rest_recovery_rate())
             self.rest_cycles += 1
-            if self.energy >= end:
+            if grp:                        # Moduł 7: grupa rusza, gdy odpocznie ten, kto ją zatrzymał
+                for q in self.grp_adults + self.grp_children:
+                    q.energy = min(P.rest_target, q.energy + q.rest_recovery_rate())
+                    q.rest_cycles += 1
+                if self.rest_who.energy >= end:
+                    self.resting = False
+                    for q in self.grp_adults + self.grp_children:
+                        q.resting = False
+            elif self.energy >= end:
                 self.resting = False
             return self.resting
-        if (self.energy < P.rest_threshold and self.current_node in m.rest_zone_set
+        if (self.need_energy() < P.rest_threshold and self.current_node in m.rest_zone_set
                 and (self.target_node is None or self._at_target()) and m.bench_can_sit(self)):
+            if grp:
+                self.rest_who = min([self] + self.grp_adults + self.grp_children, key=lambda q: q.energy)
             if m.bench_hops is not None and m.p.bench_choice_on:
-                self.bench_n[m.bench_seat_kind(self)] += 1
+                k = m.bench_seat_kind(self)
+                self.bench_n[k] += 1
+                for q in self.grp_adults:
+                    q.bench_n[k] += 1
             if m.thermal is not None:
-                self.rest_end = m.thermal.rest_end(self, self.current_node)
+                self.rest_end = m.thermal.rest_end(self.decider(), self.current_node)
                 self.th_seeking = False
             self.resting = True
             self.rest_cycles += 1
             self.rest_bouts_n += 1
             m.rest_bouts += 1
+            for q in self.grp_adults:
+                q.resting = True
+                q.rest_cycles += 1
+                q.rest_bouts_n += 1
+                m.rest_bouts += 1
+            for c in self.grp_children:
+                c.resting = True
+                c.rest_cycles += 1
+                c.rest_bouts_n += 1
             return True
         return False
 
@@ -1651,6 +1722,15 @@ class Player:
 
     def step(self):
         P = self.model.p
+        if self.group_lead is not None:   # Moduł 7: członek grupy idzie z liderem, gra z obcymi
+            self.model._group_sync(self.group_lead)
+            if not self.in_park:           # lider wyszedł w tym cyklu
+                return
+            if not P.unlimited_games:
+                self.reflex_height_decay()
+            if P.unlimited_games or self.height == 0:
+                self.reflex_do_you_wanna_play()
+            return
         if self.model.dest_hops is not None and self.reflex_destination():
             if P.unlimited_games or self.height == 0:
                 self.reflex_do_you_wanna_play()
@@ -1673,6 +1753,8 @@ class Player:
                 self.low_energy_cycles += 1
                 if self.energy == 0.0:
                     self.zero_energy_cycles += 1
+            if self.grp_adults or self.grp_children:   # Moduł 7: każdy członek męczy się wg siebie
+                self.model._group_walk_energy(self)
         if P.real_env and not P.well_mixed and (self.target_node is None or self._at_target()):
             self.reflex_choose_target()
         if P.real_env and not P.well_mixed and self.target_node is not None and not self._at_target():
@@ -1688,6 +1770,39 @@ class Player:
 # ---------------------------------------------------------------------------
 # model (global)
 # ---------------------------------------------------------------------------
+
+class Child:
+    """Moduł 7: dziecko w grupie – idzie z liderem, męczy się i odpoczywa, zajmuje miejsce na ławce, nie gra.
+    Nie należy do model.players (nie zmienia puli strategii ani metryk gier)."""
+    frail = False
+    aided = False
+    through = False
+    mode = "walk"
+
+    def __init__(self, model, name):
+        self.model = model
+        self.name = name
+        self.energy = 1.0
+        self.fatigue = 0.0
+        self.speed_factor = 1.0
+        self.resting = False
+        self.in_park = True
+        self.location = (0.0, 0.0)
+        self.current_node = self.target_node = self.prev_node = None
+        self.path = None
+        self.path_pos = 0.0
+        self.group_lead = None
+        self.rest_cycles = self.rest_bouts_n = 0
+        self.low_energy_cycles = self.zero_energy_cycles = self.park_cycles = 0
+        self.arrival_energy_sum = 0.0
+        self.arrivals = 0
+
+    def rest_recovery_rate(self):
+        return self.model.p.rest_recovery
+
+    def profile(self):
+        return "child"
+
 
 class ThermalEnv:
     """Moduł 4b: zegar doby, temperatura i UTCI z pliku godzinowego, słońce przy strefach, cień odcinków.
@@ -1907,6 +2022,10 @@ class Model:
         self.bank_samples = 0
         self.bank_entries = 0
         self.bank_games = self.bank_cross_visit = 0
+        self.group_leads = []         # Moduł 7: liderzy grup (2+ osób)
+        self.children = []            # Moduł 7: dzieci (poza players)
+        self.group_rows = []          # groups_results.csv
+        self.group_rng = None
 
         P = self.p
         if geojson is None and P.network_file:
@@ -1995,6 +2114,8 @@ class Model:
             raise ModelError("movement_mode: default / destinations / schelling, nie %s" % P.movement_mode)
         if P.partner_distance not in ("euclid", "network"):
             raise ModelError("partner_distance: euclid / network, nie %s" % P.partner_distance)
+        if P.group_on:
+            self._setup_groups()
 
     def _check_profile_params(self):
         """Profile wieku (Z1, Z2, Z13) i tryby przechodzących (Z11): walidacja parametrów."""
@@ -2501,6 +2622,11 @@ class Model:
         p.target_node = None
         p.path = None
         p.path_pos = 0.0
+        if p.grp_adults or p.grp_children:       # Moduł 7: grupa wychodzi razem
+            for q in p.grp_adults:
+                self._bank_leave(q)
+            for c in p.grp_children:
+                c.in_park, c.resting = False, False
 
     def _bank_enter(self, p):
         P = self.p
@@ -2515,6 +2641,15 @@ class Model:
             p.location = self.network.vertices[v]
         if self.rest_next_hop is not None:       # po powrocie z domu wypoczęty (Z13: albo zmęczony drogą)
             p.energy = self.arrival_energy(p, self.bank_rng)
+        if p.grp_adults or p.grp_children:       # Moduł 7: grupa wchodzi razem, energia każdego osobno
+            for q in p.grp_adults:
+                q.visit_no += 1
+                self.bank_entries += 1
+            for q in p.grp_adults + p.grp_children:
+                q.in_park = True
+                if self.rest_next_hop is not None:
+                    q.energy = self.arrival_energy(q, self.group_rng)
+            self._group_sync(p)
 
     def _reflex_visitor_bank(self):
         """Moduł 5: w parku odejście z p = 1/stay; w banku powrót z p dobranym tak, by w stanie
@@ -2526,6 +2661,8 @@ class Model:
         if self.dest_hops is not None and self.exit_walk_n and s < 1.0:   # Moduł 6: wizyta = pobyt + marsz do wyjścia
             q_return = min(1.0, s / ((1.0 - s) * (P.bank_mean_stay + self.exit_walk_sum / self.exit_walk_n)))
         for p in self.players:
+            if p.group_lead is not None:                # Moduł 7: członek grupy idzie za liderem
+                continue
             if p.in_park:
                 if self.dest_hops is not None:          # Moduł 6: koniec wizyty = marsz do wyjścia
                     if p.through:                       # przechodzący wychodzi, gdy dojdzie
@@ -2591,9 +2728,13 @@ class Model:
     def bench_occupancy(self, me):
         """Strefa -> liczba odpoczywających w parku (bez me)."""
         occ = {}
+        gid = me.group_id if me is not None else -1
         for q in self.players:
-            if q.resting and q.in_park and q is not me:
+            if q.resting and q.in_park and q is not me and (gid < 0 or q.group_id != gid):
                 occ[q.current_node] = occ.get(q.current_node, 0) + 1
+        for c in self.children:                  # Moduł 7: dzieci też zajmują miejsca
+            if c.resting and c.in_park and c.group_lead is not me:
+                occ[c.current_node] = occ.get(c.current_node, 0) + 1
         return occ
 
     def bench_target(self, p):
@@ -2601,9 +2742,11 @@ class Model:
         tylko z wolnym miejscem; remis -> wcześniejsza na liście stref. None = wszystkie pełne."""
         P, v = self.p, p.current_node
         occ = self.bench_occupancy(p) if P.bench_choice_on else {}
-        detour = P.bench_empty_detour_aided_m if p.aided else P.bench_empty_detour_m
+        dec = p.decider()                    # Moduł 7: zmęczony członek grupy (bez grup: p)
+        need = p.group_need()                # Moduł 7: miejsca potrzebne jednostce (bez grup: 1)
+        detour = P.bench_empty_detour_aided_m if dec.aided else P.bench_empty_detour_m
         th = self.thermal if P.bench_thermal_w > 0 else None     # Moduł 4b (T1): dopasowanie cieplne
-        th_det = th.detour_m(p) * P.bench_thermal_w if th is not None else 0.0
+        th_det = th.detour_m(dec) * P.bench_thermal_w if th is not None else 0.0
         best, best_cost = None, 0.0
         for z in self.rest_zones:
             d = self.bench_dist[z].get(v)
@@ -2612,14 +2755,14 @@ class Model:
             cost = d
             if P.bench_choice_on:
                 o, c = occ.get(z, 0), self.bench_cap[z]
-                if o >= c:
+                if o > 0 and o + need > c:   # za mało wolnych miejsc (pusta ławka zawsze; nadmiar grupy stoi)
                     continue
                 if o == 0:
                     cost -= detour
-                if o >= (c + 1) // 2:        # miejsca z odstępem (końce, co drugie) zajęte
+                elif o + need > (c + 1) // 2:   # miejsca z odstępem (końce, co drugie) zajęte
                     cost += P.bench_adjacent_penalty_m
             if th is not None:
-                cost -= th_det * th.match(p, z)
+                cost -= th_det * th.match(dec, z)
             if best is None or cost < best_cost:
                 best, best_cost = z, cost
         return best
@@ -2636,7 +2779,8 @@ class Model:
         """0 = pusta ławka, 1 = miejsce z odstępem, 2 = tuż obok obcego, 3 = ławka pełna (ponad pojemność)."""
         z = p.current_node
         o, c = self.bench_occupancy(p).get(z, 0), self.bench_cap[z]
-        return 0 if o == 0 else (1 if o < (c + 1) // 2 else (2 if o < c else 3))
+        n = p.group_need()
+        return 0 if o == 0 else (1 if o + n <= (c + 1) // 2 else (2 if o + n <= c else 3))
 
     def _reflex_export_bench(self):
         """bench_results.csv: wiersz = profil wieku; udziały odpoczynków wg zajętości ławki."""
@@ -2687,6 +2831,139 @@ class Model:
                     if self.rng.random() < P.kin_spatial_clustering:
                         p.current_node = anchor
                         p.location = self.network.vertices[anchor]
+
+    # --- Moduł 7: grupy i dzieci --------------------------------------------
+    def _group_shares(self):
+        try:
+            sh = [float(x) for x in str(self.p.group_size_shares).replace(";", ",").split(",") if x.strip()]
+        except ValueError:
+            raise ModelError("group_size_shares: liczby oddzielone przecinkami, nie %s" % self.p.group_size_shares)
+        if not sh or any(x < 0 for x in sh) or sum(sh) <= 0:
+            raise ModelError("group_size_shares: nieujemne udziały o dodatniej sumie: %s" % self.p.group_size_shares)
+        t = sum(sh)
+        return [x / t for x in sh]
+
+    def _setup_groups(self):
+        """Podział odwiedzających (bez przechodzących) na jednostki wg group_size_shares; w grupie 2+
+        z p = child_share 1 (para) albo 1–2 (grupa 3+) miejsca zajmują dzieci dodane ponad compat_N.
+        Osobny generator (seed przebiegu): reszta modelu losuje to samo co bez modułu."""
+        P = self.p
+        if not P.real_env or P.well_mixed:
+            self.warnings.append("Moduł 7 (grupy i dzieci) działa tylko na sieci - pominięty.")
+            return
+        if P.kin_on:
+            raise ModelError("Moduł 7 (grupy) nie jest łączony z Modułem 3 (kin_on).")
+        if not (0.0 <= P.child_share <= 1.0) or P.group_speed_penalty < 0:
+            raise ModelError("child_share w [0, 1], group_speed_penalty >= 0: %s, %s"
+                             % (P.child_share, P.group_speed_penalty))
+        if not (P.speed_factor_child > 0 and P.fatigue_factor_child >= 0):
+            raise ModelError("speed_factor_child > 0, fatigue_factor_child >= 0")
+        shares = self._group_shares()
+        rng = self.group_rng = random.Random(zlib.crc32(("group-%d" % self.seed).encode()))
+        pool = [p for p in self.players if not p.through]
+        rng.shuffle(pool)
+        i = 0
+        while i < len(pool):
+            u, k, acc = rng.random(), len(shares), 0.0
+            for j, x in enumerate(shares):
+                acc += x
+                if u < acc:
+                    k = j + 1
+                    break
+            nchild = 0
+            if k >= 2 and rng.random() < P.child_share:
+                nchild = 1 if k == 2 else rng.randint(1, 2)
+            adults = pool[i:i + k - nchild]
+            i += k - nchild
+            if len(adults) + nchild < 2:
+                adults[0].unit_type = "single"
+                continue
+            lead = adults[0]
+            gid = len(self.group_leads)
+            self.group_leads.append(lead)
+            lead.group_id = gid
+            lead.grp_adults = adults[1:]
+            lead.unit_type = "with_child" if nchild else ("pair" if len(adults) == 2 else "group3")
+            for q in lead.grp_adults:
+                q.group_id, q.group_lead, q.unit_type = gid, lead, lead.unit_type
+                q.in_park, q.visit_no = lead.in_park, lead.visit_no
+            for _ in range(nchild):
+                c = Child(self, "child%d" % len(self.children))
+                c.group_lead = lead
+                c.in_park = lead.in_park
+                c.speed_factor = P.speed_factor_child
+                if self.rest_next_hop is not None:
+                    c.fatigue = max(0.005, rng.gauss(P.fatigue_regular_mean, P.fatigue_regular_sd)) / 100.0 \
+                        * P.fatigue_factor_child
+                    c.energy = self.arrival_energy(c, rng)
+                self.children.append(c)
+                lead.grp_children.append(c)
+            n = len(adults) + nchild
+            slow = min([q.speed_factor for q in adults] + [P.speed_factor_child] * nchild)
+            lead.group_factor = slow / lead.speed_factor * max(0.05, 1.0 - P.group_speed_penalty * (n - 1))
+            lead.move_speed = P.player_speed * lead.speed_factor * lead.group_factor
+            self._group_sync(lead)
+
+    def _group_sync(self, lead):
+        """Członkowie i dzieci w tym samym miejscu sieci co lider (bez szyku: odstęp 0,5–0,8 m << vision_radius)."""
+        for q in lead.grp_adults:
+            q.in_park = lead.in_park
+            q.current_node, q.prev_node, q.target_node = lead.current_node, lead.prev_node, lead.target_node
+            q.path, q.path_pos = lead.path, lead.path_pos
+            q.resting = lead.resting and lead.in_park
+            if q._loc != lead._loc:
+                q.location = lead._loc
+        for c in lead.grp_children:
+            c.in_park = lead.in_park
+            c.current_node, c.prev_node, c.target_node = lead.current_node, lead.prev_node, lead.target_node
+            c.resting = lead.resting and lead.in_park
+            c.location = lead._loc
+
+    def _group_walk_energy(self, lead):
+        """Marsz grupy: każdy członek traci energię wg własnego zmęczenia (T3: i własnego k upału)."""
+        P, th = self.p, self.thermal
+        for q in lead.grp_adults + lead.grp_children:
+            q.current_node, q.target_node = lead.current_node, lead.target_node
+            hf = th.heat_factor(q) if th is not None else 1.0
+            if th is not None and isinstance(q, Player):
+                q.th_walk_cycles += 1
+                q.th_heat_sum += hf
+            q.energy = max(0.0, q.energy - q.fatigue * lead.move_speed * hf)
+            if q.energy < P.rest_threshold:
+                q.low_energy_cycles += 1
+                if q.energy == 0.0:
+                    q.zero_energy_cycles += 1
+
+    def _reflex_export_groups(self):
+        """groups_results.csv: wiersz = typ jednostki (sam / para / grupa 3+ / z dzieckiem) i dzieci."""
+        P = self.p
+        rows = [(t, [p for p in self.players if p.unit_type == t]) for t in ("single", "pair", "group3", "with_child")]
+        rows.append(("child", self.children))
+        for t, ps in rows:
+            n = len(ps)
+            if n == 0:
+                continue
+            adults = [p for p in ps if isinstance(p, Player)]
+            units = sum(1 for p in adults if p.group_lead is None)
+            kids = sum(len(p.grp_children) for p in adults if p.group_lead is None) if t != "child" else n
+            pc = max(1, sum(p.park_cycles for p in ps))
+            games = sum(sum(p.met_count.values()) for p in adults)
+            rep = sum(sum(v - 1 for v in p.met_count.values()) for p in adults)
+            bn = [sum(p.bench_n[i] for p in adults) for i in range(4)]
+            b = sum(bn)
+            leads = [p for p in adults if p.group_lead is None]
+            self.group_rows.append([P.variant_name, self.seed, t, units if t != "child" else "n/a", n, kids,
+                                    (sum(p.move_speed for p in leads) / len(leads) / P.player_speed
+                                     if leads else "n/a"),
+                                    sum(p.rest_bouts_n for p in ps) / n,
+                                    sum(p.rest_cycles for p in ps) / pc,
+                                    sum(p.low_energy_cycles for p in ps) / pc,
+                                    sum(p.zero_energy_cycles for p in ps) / pc,
+                                    (bn[1] + bn[2] + bn[3]) / b if b else "n/a",
+                                    games / len(adults) if adults else "n/a",
+                                    rep / games if games else "n/a",
+                                    str(P.group_size_shares).replace(",", "/"), P.group_speed_penalty, P.child_share,
+                                    P.speed_factor_child, P.fatigue_factor_child])
 
     def payoff_of(self, my_move, opp_move):
         P = self.p
@@ -3198,6 +3475,8 @@ class Model:
             self._reflex_export_bench()
         if P.thermal_export and self.thermal is not None and self.cycle == P.end_cycle:
             self._reflex_export_thermal()
+        if P.group_export and self.group_rng is not None and self.cycle == P.end_cycle:
+            self._reflex_export_groups()
         if P.regression_export and self.cycle == P.regression_cycle:
             self._reflex_fingerprint()
         if P.perf_log and self.cycle % P.perf_interval == 0:
@@ -3214,7 +3493,12 @@ class Model:
         for pl in list(self.players):
             if pl.in_park:
                 pl.park_cycles += 1
+                for c in pl.grp_children:          # Moduł 7: dzieci w parku razem z liderem
+                    c.park_cycles += 1
                 pl.step()
+        if self.group_leads:                     # Moduł 7: członkowie na końcu cyklu tam, gdzie lider
+            for lead in self.group_leads:
+                self._group_sync(lead)
         self.cycle += 1
 
     def run(self, n):
@@ -3329,7 +3613,14 @@ THERMAL_HEADER = ["variant_name", "seed", "group", "n_agents", "rest_bouts_per_a
                   "utci_heat_threshold", "k_heat_regular", "k_heat_frail", "k_heat_aided", "path_shade_default",
                   "zones_with_sun_data", "edges_with_shade_data"]
 
+GROUP_HEADER = ["variant_name", "seed", "unit_type", "n_units", "n_persons", "n_children",
+                "mean_unit_speed_factor", "rest_bouts_per_person", "rest_cycle_share", "low_energy_share",
+                "zero_energy_share", "share_rests_with_strangers", "games_per_adult", "repeat_game_share",
+                "group_size_shares", "group_speed_penalty", "child_share", "speed_factor_child",
+                "fatigue_factor_child"]
+
 CSV_HEADERS = {
+    "groups_results.csv": GROUP_HEADER,
     "thermal_results.csv": THERMAL_HEADER,
     "profiles_results.csv": PROFILE_HEADER,
     "bench_results.csv": BENCH_HEADER,
@@ -3578,6 +3869,7 @@ class BatchRun:
         self.compat_rows, self.encounter_rows, self.family_rows, self.profile_rows = [], [], [], []
         self.bench_rows = []
         self.thermal_rows = []
+        self.group_rows = []
         self.done = 0
         self.current = None
 
@@ -3615,6 +3907,7 @@ class BatchRun:
                 self.profile_rows += m.profile_rows
                 self.bench_rows += m.bench_rows
                 self.thermal_rows += m.thermal_rows
+                self.group_rows += m.group_rows
                 self.done += 1
                 self.current = None
         return self.done >= len(self.jobs)
@@ -3630,7 +3923,8 @@ BATCH_OUTPUTS = [("ablation_results.csv", "ablation_rows"), ("regression_fingerp
                  ("perf.csv", "perf_rows"), ("character_timeseries.csv", "timeseries_rows"),
                  ("compat_results.csv", "compat_rows"), ("encounter_cells.csv", "encounter_rows"),
                  ("family_timeseries.csv", "family_rows"), ("profiles_results.csv", "profile_rows"),
-                 ("bench_results.csv", "bench_rows"), ("thermal_results.csv", "thermal_rows")]
+                 ("bench_results.csv", "bench_rows"), ("thermal_results.csv", "thermal_rows"),
+                 ("groups_results.csv", "group_rows")]
 
 
 def batch_outputs(b):
@@ -5283,6 +5577,93 @@ def t_thermal_export_rows():
     m.run(201)
     assert {r[2] for r in m.thermal_rows} >= {"regular", "frail"}
     assert all(len(r) == len(THERMAL_HEADER) for r in m.thermal_rows)
+
+# --- Moduł 7: grupy i dzieci ---------------------------------------------------------
+def t_group_off_is_inert():
+    m = _rest_model(compat_N=60)
+    assert m.group_rng is None and m.group_leads == [] and m.children == []
+    assert all(p.group_id == -1 and p.group_factor == 1.0 for p in m.players)
+
+
+def t_group_partition_and_children():
+    m = _rest_model(compat_N=300, group_on=True, frail_share=0.2)
+    n_units = {t: sum(p.unit_type == t for p in m.players) for t in ("single", "pair", "group3", "with_child")}
+    assert all(v > 0 for v in n_units.values()), n_units
+    assert len(m.players) == 300                       # dzieci ponad compat_N
+    assert m.children and all(c.group_lead in m.group_leads for c in m.children)
+    for lead in m.group_leads:
+        n = 1 + len(lead.grp_adults) + len(lead.grp_children)
+        assert 2 <= n <= 5 and lead.group_lead is None
+        assert all(q.group_lead is lead and q.group_id == lead.group_id for q in lead.grp_adults)
+        if lead.unit_type == "with_child":
+            assert lead.grp_children and len(lead.grp_children) <= (1 if n == 2 else 2)
+        slow = min([lead.speed_factor] + [q.speed_factor for q in lead.grp_adults]
+                   + [m.p.speed_factor_child] * len(lead.grp_children))
+        assert abs(lead.move_speed - m.p.player_speed * slow * (1 - m.p.group_speed_penalty * (n - 1))) < 1e-9
+    singles = sum(p.unit_type == "single" for p in m.players)
+    units = singles + len(m.group_leads)
+    assert 0.2 < singles / units < 0.5                 # udział jednostek 1-osobowych ok. 0,34
+
+
+def t_group_moves_together_no_internal_games():
+    m = _rest_model(compat_N=150, group_on=True, frail_share=0.3, bench_choice_on=True, rest_recovery=0.004,
+                    group_export=True, end_cycle=800)
+    internal = []
+    orig = m.create_game
+
+    def spy(p1, p2, key, loc=None):
+        if p1.group_id >= 0 and p1.group_id == p2.group_id:
+            internal.append(key)
+        return orig(p1, p2, key, loc)
+    m.create_game = spy
+    rested = 0
+    for _ in range(801):
+        m.step()
+        for lead in m.group_leads:
+            for q in lead.grp_adults + lead.grp_children:
+                assert q.location == lead.location and q.resting == lead.resting
+            rested += lead.resting
+    assert not internal and rested > 0 and m.nb_game > 0
+    assert all(c.rest_cycles == c.group_lead.rest_cycles for c in m.children)   # dziecko odpoczywa z grupą
+    assert m.group_rows and all(len(r) == len(GROUP_HEADER) for r in m.group_rows)
+    assert {r[2] for r in m.group_rows} >= {"single", "pair", "child"}
+
+
+def t_group_bench_needs_seats():
+    m = _rest_model(compat_N=40, group_on=True, group_size_shares="0,1", child_share=0.0, bench_choice_on=True,
+                    bench_seats=3)
+    lead = m.group_leads[0]
+    z = m.rest_zones
+    lead.current_node = z[0]
+    other = next(p for p in m.players if p.group_id not in (-1, lead.group_id) and p.group_lead is None)
+    other.resting, other.in_park, other.current_node = True, True, z[0]
+    for q in other.grp_adults:
+        q.resting, q.in_park, q.current_node = True, True, z[0]
+    assert m.bench_occupancy(lead).get(z[0]) == 2
+    assert m.bench_target(lead) != z[0]                # 2 zajęte + para > 3 miejsca
+    assert m.bench_occupancy(other).get(z[0]) is None  # własna grupa się nie liczy
+
+
+def t_group_rest_by_tired_member():
+    m = _rest_model(compat_N=40, group_on=True, group_size_shares="0,1", child_share=1.0)
+    lead = m.group_leads[0]
+    c = lead.grp_children[0]
+    lead.energy, c.energy = 0.9, m.p.rest_threshold / 2
+    assert lead.need_energy() == c.energy and lead.decider() is lead
+    lead.current_node, lead.target_node, lead.path = m.rest_zones[0], None, None
+    assert lead.reflex_rest() and lead.rest_who is c and c.resting
+    while lead.reflex_rest():
+        pass
+    assert c.energy >= m.p.rest_target - 1e-12
+
+
+def t_group_kin_blocked():
+    try:
+        _rest_model(compat_N=20, group_on=True, kin_on=True, evolution_on=True)
+    except ModelError:
+        return
+    raise AssertionError("group_on + kin_on powinno być zablokowane")
+
 
 TESTS = [(name[2:], fn) for name, fn in sorted(globals().items()) if name.startswith("t_") and callable(fn)]
 
