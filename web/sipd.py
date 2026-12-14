@@ -326,6 +326,36 @@ DEFAULTS = {
     "k_heat_aided": 0.015,
     "path_shade_default": 0.0,         # udział cienia odcinka bez pola shade (latem) / shade_leafless (bez liści)
     "thermal_export": False,           # thermal_results.csv
+    # --- Moduł 9: hałas, powietrze, atraktory (decyzje H, P, R; domyślnie wyłączony) ---
+    # dane: web/parki/srodowisko/ z env_prep.py (sieć z polami noise_db, att_stop_n; ławki z noise_db, att_<typ>)
+    "noise_on": False,                 # hałas (SMH 2022, suma LDWN; H-a a, H-g a: stała mapa)
+    "noise_default_db": 50.0,          # odcinek / ławka bez wartości (poniżej progu mapy 55 dB)
+    "noise_l0": 55.0,                  # N1: próg „cichego obszaru” (dB)
+    "noise_beta_bench": 0.05,          # N1: waga ławki × exp(−β·max(0, L − L0)); wrażliwość 0–0,1 (H-b a)
+    "noise_beta_path": 0.05,           # N1: logit wyboru odcinka −β·max(0, L − L0)
+    "noise_recovery_on": True,         # N2: odzysk energii × r(L) (Alvarsson 2010; H-c a)
+    "noise_r_lo": 50.0,                # N2: r = 1 do noise_r_lo dB,
+    "noise_r_hi": 80.0,                #     liniowo do noise_r_min przy noise_r_hi dB, dalej stałe
+    "noise_r_min": 0.63,
+    "noise_l0_shift_older": 0.0,       # H-f a: jedna krzywa; wrażliwość: starsi L0 − 3 dB
+    "noise_r_older_female_mult": 1.0,  # H-f a: wrażliwość: starsze kobiety (1 − r) × 1,3
+    "noise_visit_beta": 0.0,           # N4 (H-e b): tylko wrażliwość; λ × exp(−β·max(0, L_parku − L0))
+    "env_bench_m": 30.0,               # N1/R1: metry drogi za jednostkę log-wagi ławki [założenie]
+    "air_on": False,                   # A1 (P-a c): tylko analiza wrażliwości; mnożnik λ w Module 5c
+    "air_file": "",                    # air_hourly.csv (month, hour, air_mult) z env_prep.py (P-b a)
+    "air_mode": "table",               # "table" = typowy dzień miesiąca z GIOŚ; "class" = cały dzień w klasie air_class
+    "air_class": 4,                    # 0 bardzo dobry … 5 bardzo zły (dzień smogowy: 4–5)
+    "air_mullan": [1.0, 1.0, 0.94, 0.90, 0.78, 0.62],   # mnożnik wejść wg klasy PIJP (Mullan; przypisanie S)
+    "att_on": False,                   # R1/R2: atraktory w wyborze ławki (R-c a)
+    "att_w": 0.5,                      # R1: waga ławki × (1 + att_w · Σ a_typ · s_typ); wrażliwość 0–1
+    "att_a_water": 1.0, "att_a_fountain": 1.0, "att_a_view": 1.0, "att_a_artwork": 0.6,
+    "att_a_playground": 0.2,           # plac zabaw: reszta
+    "att_a_playground_carer": 0.6,     # plac zabaw: opiekun z dzieckiem (Moduł 7)
+    "att_older_mult": 1.2,             # R2: starsi (frail, aided) – woda i widok × 1,2
+    "att_stop_on": False,              # R3 (R-d a): krótki postój przy atraktorze, analiza wrażliwości
+    "att_stop_p": 0.1,                 # p postoju na atraktor w odległości <= 10 m od odcinka
+    "att_stop_min_s": 30.0, "att_stop_max_s": 60.0,
+    "env_export": False,               # env_results.csv
     # ile cykli para nie może zagrać ponownie (życie agenta game w PD.gaml = 10); 0 = bez blokady
     "pair_cooldown": 10,
     "kin_export": False,               # family_timeseries.csv
@@ -546,6 +576,24 @@ GUI_PARAMETERS = [
         ("k_heat_regular", "k upału – zwykli"), ("k_heat_frail", "k upału – starsi"), ("k_heat_aided", "k upału – z laską"),
         ("path_shade_default", "Cień odcinka bez danych"),
         ("thermal_export", "Eksport thermal_results.csv"),
+    ]),
+    ("Moduł 9 – hałas, powietrze, atraktory", [
+        ("noise_on", "Hałas (mapa akustyczna 2022)"),
+        ("noise_l0", "Próg hałasu L0 (dB)"),
+        ("noise_beta_bench", "β hałasu – ławka"), ("noise_beta_path", "β hałasu – ścieżka"),
+        ("noise_recovery_on", "Hałas spowalnia odpoczynek r(L)"),
+        ("noise_r_min", "r przy 80 dB"),
+        ("noise_l0_shift_older", "Przesunięcie L0 – starsi (dB)"),
+        ("noise_r_older_female_mult", "Mnożnik (1 − r) – starsze kobiety"),
+        ("noise_visit_beta", "β hałasu parku w wejściach (wrażliwość)"),
+        ("env_bench_m", "Metry drogi za log-wagę ławki"),
+        ("air_on", "Powietrze w wejściach (wrażliwość)"),
+        ("air_file", "Plik powietrza (air_hourly.csv)"),
+        ("air_mode", "Powietrze: table / class"), ("air_class", "Klasa PIJP dnia (class)"),
+        ("att_on", "Atraktory w wyborze ławki"), ("att_w", "Waga atraktorów"),
+        ("att_older_mult", "Starsi: woda i widok ×"),
+        ("att_stop_on", "Krótki postój przy atraktorze"), ("att_stop_p", "p postoju"),
+        ("env_export", "Eksport env_results.csv"),
     ]),
     ("Diagnostyka", [
         ("timeseries_export", "Eksport szeregów czasowych"),
@@ -1216,6 +1264,17 @@ class Player:
         self.park_cycles = 0          # cykle w parku
         self.arrival_energy_sum = 0.0 # suma energii przy wejściach
         self.bench_n = [0, 0, 0, 0]   # Moduł 4c: odpoczynki na ławce pustej / z odstępem / tuż obok obcego / pełnej
+        # Moduł 9: liczniki (bez wpływu na nic przy wyłączonym module)
+        self.env_stop_left = 0        # R3: cykle postoju przy atraktorze
+        self.env_stops = 0
+        self.env_rest_n = 0           # odpoczynki: liczba, suma L, ≥55, ≥65, suma r, suma A, z atraktorem
+        self.env_rest_L = 0.0
+        self.env_rest_55 = self.env_rest_65 = 0
+        self.env_rest_r = 0.0
+        self.env_rest_A = 0.0
+        self.env_rest_att = 0
+        self.env_edge_n = 0           # wybrane odcinki i suma ich L
+        self.env_edge_L = 0.0
         # Moduł 7: grupy i dzieci (bez wpływu na nic przy group_on = false)
         self.group_id = -1            # numer jednostki (grupy); -1 = sam
         self.group_lead = None        # członek: lider, z którym idzie
@@ -1633,7 +1692,10 @@ class Player:
             cell = self.model.cell_at(pt)
             fb = self.personal_feedback.get(cell, 0.0) if cell is not None else 0.0
             social = self.social_score(pt) if self.social_sensitivity > 0 else 0.0
-            logits.append(self.sensitivity * fb + self.social_sensitivity * social)
+            lg = self.sensitivity * fb + self.social_sensitivity * social
+            if self.model.env is not None:     # Moduł 9 (N1): hałas odcinka
+                lg += self.model.env.path_logit(self, self.current_node, c)
+            logits.append(lg)
         mx = max(logits)
         weights = [math.exp(l - mx) for l in logits]   # rnd_choice normalizuje wagi
         return self.model.rng.choices(candidates, weights=weights)[0]
@@ -1655,6 +1717,8 @@ class Player:
             new_target = self.choose_direction(neighbors)
             if out and (self.current_node, new_target) in out:
                 self.used_bypass = True
+            if self.model.env is not None:     # Moduł 9: hałas odcinka (licznik), R3 postój przy atraktorze
+                self.model.env.on_edge(self, self.current_node, new_target)
             self.path = net.adj[self.current_node][new_target]
             self.path_pos = 0.0
             self.prev_node = self.current_node
@@ -1671,7 +1735,7 @@ class Player:
         while left > 1e-9 and self._at_target() and not self._stop_at_node() and hops < 1000:
             hops += 1
             self.reflex_choose_target()
-            if not self.path or self._at_target():
+            if not self.path or self._at_target() or self.env_stop_left > 0:
                 break
             left = self._advance(left)
 
@@ -1787,11 +1851,18 @@ class Player:
         grp = self.grp_adults or self.grp_children
         if self.resting:
             end = P.rest_target if self.rest_end is None else self.rest_end
-            self.energy = min(P.rest_target, self.energy + self.rest_recovery_rate())
+            env = m.env if m.env is not None and P.noise_on and P.noise_recovery_on else None
+            rr = self.rest_recovery_rate()
+            if env is not None:            # Moduł 9 (N2): hałas spowalnia odzysk
+                rr *= env.recovery(self, self.current_node)
+            self.energy = min(P.rest_target, self.energy + rr)
             self.rest_cycles += 1
             if grp:                        # Moduł 7: grupa rusza, gdy odpocznie ten, kto ją zatrzymał
                 for q in self.grp_adults + self.grp_children:
-                    q.energy = min(P.rest_target, q.energy + q.rest_recovery_rate())
+                    rq = q.rest_recovery_rate()
+                    if env is not None:
+                        rq *= env.recovery(q, self.current_node)
+                    q.energy = min(P.rest_target, q.energy + rq)
                     q.rest_cycles += 1
                 if self.rest_who.energy >= end:
                     self.resting = False
@@ -1812,6 +1883,8 @@ class Player:
             if m.thermal is not None:
                 self.rest_end = m.thermal.rest_end(self.decider(), self.current_node)
                 self.th_seeking = False
+            if m.env is not None:
+                m.env.on_rest(self, self, self.current_node)
             self.resting = True
             self.rest_cycles += 1
             self.rest_bouts_n += 1
@@ -1872,7 +1945,8 @@ class Player:
             if P.unlimited_games or self.height == 0:
                 self.reflex_do_you_wanna_play()
             return
-        if self.model.rest_next_hop is not None and self.target_node is not None and not self._at_target():
+        if (self.model.rest_next_hop is not None and self.target_node is not None and not self._at_target()
+                and self.env_stop_left == 0):        # Moduł 9 (R3): w postoju bez zmęczenia
             if self.model.thermal is not None:       # Moduł 4b (T3): upał i cień odcinka
                 hf = self.model.thermal.heat_factor(self)
                 self.th_walk_cycles += 1
@@ -1889,7 +1963,10 @@ class Player:
         if P.real_env and not P.well_mixed and (self.target_node is None or self._at_target()):
             self.reflex_choose_target()
         if P.real_env and not P.well_mixed and self.target_node is not None and not self._at_target():
-            self.reflex_move_on_network()
+            if self.env_stop_left > 0:         # Moduł 9 (R3): stoi przy atraktorze (gra dalej)
+                self.env_stop_left -= 1
+            else:
+                self.reflex_move_on_network()
         if not P.real_env and not P.well_mixed:
             self.reflex_wander()
         if not P.unlimited_games:
@@ -1934,6 +2011,184 @@ class Child:
 
     def profile(self):
         return "child"
+
+
+class EnvMod:
+    """Moduł 9: hałas (N1 wybór ławki i odcinka, N2 odzysk na ławce, N4 wejścia – wrażliwość), powietrze (A1,
+    tylko wrażliwość) i atraktory (R1/R2 waga ławki, R3 krótki postój). Dane: pola noise_db, att_<typ> ławek
+    w rest_zone_file (średnia z ławek przy węźle) i pola noise_db, att_stop_n linii sieci (env_prep.py)."""
+    ATT_TYPES = ("water", "fountain", "view", "artwork", "playground")
+
+    def __init__(self, model):
+        self.model = m = model
+        P = m.p
+        if not P.real_env or P.well_mixed:
+            raise ModelError("Moduł 9 (noise_on / att_on) wymaga sieci ścieżek (real_env, bez well_mixed).")
+        if (P.air_on or P.noise_visit_beta > 0) and not (P.bank_on and P.visit_mode == "agent"):
+            raise ModelError("Moduł 9: air_on i noise_visit_beta działają w Module 5c (bank_on, visit_mode = agent).")
+        if P.noise_r_hi <= P.noise_r_lo or not (0.0 <= P.noise_r_min <= 1.0):
+            raise ModelError("Moduł 9: noise_r_hi > noise_r_lo i 0 <= noise_r_min <= 1.")
+        if P.att_stop_max_s < P.att_stop_min_s or P.att_stop_min_s < 0:
+            raise ModelError("Moduł 9: 0 <= att_stop_min_s <= att_stop_max_s.")
+        if (P.noise_on or P.att_on) and not P.rest_on:
+            m.warnings.append("OSTRZEŻENIE: Moduł 9 bez rest_on – działa tylko ruch (N1 odcinki, R3 postój).")
+        self.zone_L, self.zone_att = self._zones()
+        self.edge_L, self.edge_stop = self._edges()
+        Ls = sorted(self.edge_L.get(e, P.noise_default_db) for e in self._all_edges())
+        self.park_L = Ls[len(Ls) // 2] if Ls else P.noise_default_db     # N4: mediana L odcinków
+        self.air = {}
+        if P.air_on and P.air_mode == "table":
+            if not P.air_file:
+                raise ModelError("Moduł 9: air_mode = table wymaga air_file (air_hourly.csv).")
+            with open(P.air_file, encoding="utf-8") as f:
+                for r in csv.DictReader(f):
+                    if int(r["month"]) == int(P.thermal_month):
+                        self.air[int(r["hour"])] = float(r["air_mult"])
+            if len(self.air) != 24:
+                raise ModelError("Moduł 9: %s nie ma 24 godzin miesiąca %s." % (P.air_file, P.thermal_month))
+        elif P.air_on and P.air_mode != "class":
+            raise ModelError("air_mode: table / class, nie %s" % P.air_mode)
+        # R3: osobny generator – włączenie modułu nie zmienia losowań reszty modelu
+        self.rng = random.Random(model.seed * 7919 + 9)
+
+    def _all_edges(self):
+        net = self.model.network
+        return {(min(a, b), max(a, b)) for a in net.adj for b in net.adj[a]}
+
+    def _zones(self):
+        m, P = self.model, self.model.p
+        accL, accA = {}, {}
+        if P.rest_on and P.rest_zone_file:
+            with open(P.rest_zone_file, encoding="utf-8") as f:
+                data = json.load(f)
+            feats = data.get("features", []) if data.get("type") == "FeatureCollection" else [data]
+            for ft in feats:
+                g = ft.get("geometry") if ft.get("type") == "Feature" else ft
+                pr = ft.get("properties") or {}
+                if not g or pr.get("layer") in ("roads", "obstacles", "boundary") or g.get("type") != "Point":
+                    continue
+                v = m.network.closest_vertex(m.network.to_local(g["coordinates"][0], g["coordinates"][1]),
+                                             largest_only=P.network_cleanup)
+                if v is None:
+                    continue
+                a = accL.setdefault(v, [0.0, 0])         # ławka bez noise_db = poniżej progu mapy
+                a[0] += float(pr["noise_db"]) if pr.get("noise_db") is not None else P.noise_default_db
+                a[1] += 1
+                b = accA.setdefault(v, [[0.0] * len(self.ATT_TYPES), 0])
+                for i, t in enumerate(self.ATT_TYPES):
+                    b[0][i] += float(pr.get("att_" + t) or 0.0)
+                b[1] += 1
+        return ({v: a[0] / a[1] for v, a in accL.items()},
+                {v: [x / b[1] for x in b[0]] for v, b in accA.items()})
+
+    def _edges(self):
+        net = self.model.network
+        props = getattr(net, "line_props", None)
+        L, S = {}, {}
+        if not props:
+            return L, S
+        index = {(round(x, 6), round(y, 6)): i for i, (x, y) in enumerate(net.vertices)}
+        for pl, pr in zip(net.polylines, props):
+            a = index.get((round(pl[0][0], 6), round(pl[0][1], 6)))
+            b = index.get((round(pl[-1][0], 6), round(pl[-1][1], 6)))
+            if a is None or b is None or a == b:
+                continue
+            k = (min(a, b), max(a, b))
+            if pr.get("noise_db") is not None:
+                L[k] = float(pr["noise_db"])
+            if pr.get("att_stop_n"):
+                S[k] = int(pr["att_stop_n"])
+        return L, S
+
+    @staticmethod
+    def older(p):
+        return bool(p.frail or p.aided)
+
+    def l0(self, p):
+        P = self.model.p
+        return P.noise_l0 + (P.noise_l0_shift_older if self.older(p) else 0.0)
+
+    def zone_noise(self, z):
+        return self.zone_L.get(z, self.model.p.noise_default_db)
+
+    def edge_noise(self, a, b):
+        return self.edge_L.get((min(a, b), max(a, b)), self.model.p.noise_default_db)
+
+    def att_score(self, p, unit, z):
+        """R1/R2: Σ a_typ · s_typ ławek strefy z (p decyduje, unit = lider jednostki)."""
+        P = self.model.p
+        s = self.zone_att.get(z)
+        if s is None:
+            return 0.0
+        om = P.att_older_mult if self.older(p) else 1.0
+        a_pg = P.att_a_playground_carer if unit.grp_children else P.att_a_playground
+        a = (P.att_a_water * om, P.att_a_fountain, P.att_a_view * om, P.att_a_artwork, a_pg)
+        return sum(x * y for x, y in zip(a, s))
+
+    def bench_cost(self, p, unit, z):
+        """N1 + R1 jako metry drogi: env_bench_m × (−ln waga); waga = exp(−β·max(0, L − L0)) × (1 + w·A)."""
+        P = self.model.p
+        c = 0.0
+        if P.noise_on and P.noise_beta_bench > 0:
+            c += P.noise_beta_bench * max(0.0, self.zone_noise(z) - self.l0(p))
+        if P.att_on and P.att_w > 0:
+            c -= math.log(1.0 + P.att_w * self.att_score(p, unit, z))
+        return P.env_bench_m * c
+
+    def path_logit(self, p, a, b):
+        P = self.model.p
+        if not P.noise_on or P.noise_beta_path <= 0:
+            return 0.0
+        return -P.noise_beta_path * max(0.0, self.edge_noise(a, b) - self.l0(p))
+
+    def recovery(self, p, z):
+        """N2: mnożnik odzysku energii na ławce w strefie z."""
+        P = self.model.p
+        if not (P.noise_on and P.noise_recovery_on):
+            return 1.0
+        L = self.zone_noise(z)
+        t = min(1.0, max(0.0, (L - P.noise_r_lo) / (P.noise_r_hi - P.noise_r_lo)))
+        drop = t * (1.0 - P.noise_r_min)
+        if self.older(p) and getattr(p, "sex", None) == "F":
+            drop *= P.noise_r_older_female_mult
+        return max(0.0, 1.0 - drop)
+
+    def visit_mult(self, hour):
+        """A1 i N4: mnożnik λ wejść (poza kalibracją λ₀)."""
+        P = self.model.p
+        f = 1.0
+        if P.air_on:
+            if P.air_mode == "table":
+                f *= self.air[hour]
+            else:
+                f *= P.air_mullan[int(P.air_class)]
+        if P.noise_on and P.noise_visit_beta > 0:
+            f *= math.exp(-P.noise_visit_beta * max(0.0, self.park_L - P.noise_l0))
+        return f
+
+    def on_edge(self, p, a, b):
+        """Wybrany odcinek a -> b: licznik hałasu odcinków i R3 (postój z p = 1 − (1 − p_stop)^n)."""
+        P = self.model.p
+        p.env_edge_n += 1
+        p.env_edge_L += self.edge_noise(a, b)
+        if P.att_stop_on and P.att_stop_p > 0:
+            n = self.edge_stop.get((min(a, b), max(a, b)), 0)
+            if n and self.rng.random() < 1.0 - (1.0 - P.att_stop_p) ** n:
+                sec = self.rng.uniform(P.att_stop_min_s, P.att_stop_max_s)
+                p.env_stop_left = max(1, int(round(sec / P.cycle_seconds)))
+                p.env_stops += 1
+
+    def on_rest(self, p, unit, z):
+        P = self.model.p
+        L = self.zone_noise(z)
+        p.env_rest_n += 1
+        p.env_rest_L += L
+        p.env_rest_55 += L >= 55.0
+        p.env_rest_65 += L >= 65.0
+        p.env_rest_r += self.recovery(p, z)
+        A = self.att_score(p, unit, z)
+        p.env_rest_A += A
+        p.env_rest_att += A > 0
 
 
 class ThermalEnv:
@@ -2132,6 +2387,8 @@ class Model:
         self.rest_zone_set = frozenset()
         self.thermal = None           # Moduł 4b (ThermalEnv), tylko przy thermal_on i rest_on
         self.thermal_rows = []        # thermal_results.csv
+        self.env = None               # Moduł 9 (EnvMod), przy noise_on / att_on / air_on
+        self.env_rows = []            # env_results.csv
         self.rest_games = self.rest_bouts = 0
         self.bench_hops = None        # Moduł 4c: strefa -> {węzeł: następny węzeł w stronę tej strefy}
         self.bench_dist = None        # strefa -> {węzeł: odległość po sieci}
@@ -2253,6 +2510,8 @@ class Model:
             if not P.rest_on:
                 raise ModelError("Moduł 4b (thermal_on) wymaga rest_on = true (energia i strefy odpoczynku).")
             self.thermal = ThermalEnv(self)
+        if P.noise_on or P.att_on or P.att_stop_on or P.air_on:
+            self.env = EnvMod(self)
         if P.bank_on:
             self._setup_bank()
         if (P.thermal_on or (P.bank_on and P.visit_profile_on)) and P.thermal_full_day:
@@ -2389,7 +2648,8 @@ class Model:
         self.rest_zones = zones
         self.rest_zone_set = frozenset(zones)
         self.rest_next_hop = self._next_hop_to(zones)
-        if P.bench_choice_on or (P.thermal_on and P.bench_thermal_w > 0):   # 4c albo 4b (T1)
+        if (P.bench_choice_on or (P.thermal_on and P.bench_thermal_w > 0)   # 4c albo 4b (T1)
+                or (P.noise_on and P.noise_beta_bench > 0) or (P.att_on and P.att_w > 0)):   # albo 9 (N1, R1)
             self._setup_benches(zones)
         for p in self.players:
             u = rng.random()                                      # jedno losowanie profilu (jak dotąd)
@@ -3021,6 +3281,8 @@ class Model:
         lam = self.visit_lam0[g] * p.visit_a * f
         if P.sex_on and p.sex == "F":
             lam *= P.visit_sex_factor_female
+        if self.env is not None and (P.air_on or P.noise_visit_beta > 0):   # Moduł 9: A1, N4 (wrażliwość)
+            lam *= self.env.visit_mult(int(self.visit_clock(cycle)[1]) % 24)
         return lam
 
     def _reflex_visit_agents(self):
@@ -3079,6 +3341,31 @@ class Model:
             st["samples"] += 1
             st["hour_present"][h] += cnt[g]
             st["hour_samples"][h] += 1
+
+    def _reflex_export_env(self):
+        """env_results.csv: wiersz = profil wieku × przebieg (Moduł 9)."""
+        P, e = self.p, self.env
+        for g in ("regular", "frail", "aided"):
+            ps = [p for p in self.players if p.profile() == g]
+            if not ps:
+                continue
+            n = len(ps)
+            r = sum(p.env_rest_n for p in ps)
+            en = sum(p.env_edge_n for p in ps)
+            self.env_rows.append([P.variant_name, self.seed, g, n, r / n,
+                                  (sum(p.env_rest_L for p in ps) / r if r else "n/a"),
+                                  (sum(p.env_rest_55 for p in ps) / r if r else "n/a"),
+                                  (sum(p.env_rest_65 for p in ps) / r if r else "n/a"),
+                                  (sum(p.env_rest_r for p in ps) / r if r else "n/a"),
+                                  (sum(p.env_rest_A for p in ps) / r if r else "n/a"),
+                                  (sum(p.env_rest_att for p in ps) / r if r else "n/a"),
+                                  (sum(p.env_edge_L for p in ps) / en if en else "n/a"),
+                                  sum(p.env_stops for p in ps) / n, e.park_L, len(e.zone_L), len(e.edge_L),
+                                  len(e.edge_stop), P.noise_on, P.noise_l0, P.noise_beta_bench, P.noise_beta_path,
+                                  P.noise_recovery_on, P.noise_r_min, P.noise_l0_shift_older,
+                                  P.noise_r_older_female_mult, P.noise_visit_beta, P.env_bench_m, P.air_on,
+                                  P.air_mode, P.air_class, P.att_on, P.att_w, P.att_older_mult, P.att_stop_on,
+                                  P.att_stop_p, P.thermal_month])
 
     def _reflex_export_visit(self):
         """visit_results.csv: wiersz = profil (regular / older / youth) × przebieg."""
@@ -3260,6 +3547,8 @@ class Model:
                     cost += P.bench_adjacent_penalty_m
             if th is not None:
                 cost -= th_det * th.match(dec, z)
+            if self.env is not None:         # Moduł 9: hałas (N1) i atraktory (R1, R2)
+                cost += self.env.bench_cost(dec, p, z)
             if best is None or cost < best_cost:
                 best, best_cost = z, cost
         return best
@@ -4075,6 +4364,8 @@ class Model:
             self._reflex_export_sex()
         if P.visit_export and self.visit_rng is not None and self.cycle == P.end_cycle:
             self._reflex_export_visit()
+        if P.env_export and self.env is not None and self.cycle == P.end_cycle:
+            self._reflex_export_env()
         if P.regression_export and self.cycle == P.regression_cycle:
             self._reflex_fingerprint()
         if P.perf_log and self.cycle % P.perf_interval == 0:
@@ -4220,6 +4511,13 @@ VISIT_HEADER = ["variant_name", "seed", "profile", "n_persons", "n_units", "visi
                 "cap_stay_hits", "share_units_capped", "present_share_by_hour", "visit_propensity_sigma",
                 "visit_day_type", "visit_older_share", "visit_child_alone_share", "visit_heat_stay_on",
                 "dark_visit_on", "dark_d", "visit_cap_on", "thermal_month", "thermal_scenario"]
+ENV_HEADER = ["variant_name", "seed", "profile", "n_agents", "rest_bouts_per_agent", "mean_rest_noise_db",
+              "share_rests_ge55", "share_rests_ge65", "mean_rest_recovery_factor", "mean_rest_att_score",
+              "share_rests_with_att", "mean_edge_noise_db", "att_stops_per_agent", "park_median_noise_db",
+              "zones_with_noise_data", "edges_with_noise_data", "edges_with_att_stop", "noise_on", "noise_l0",
+              "noise_beta_bench", "noise_beta_path", "noise_recovery_on", "noise_r_min", "noise_l0_shift_older",
+              "noise_r_older_female_mult", "noise_visit_beta", "env_bench_m", "air_on", "air_mode", "air_class",
+              "att_on", "att_w", "att_older_mult", "att_stop_on", "att_stop_p", "thermal_month"]
 GROUP_HEADER = ["variant_name", "seed", "unit_type", "n_units", "n_persons", "n_children",
                 "mean_unit_speed_factor", "rest_bouts_per_person", "rest_cycle_share", "low_energy_share",
                 "zero_energy_share", "share_rests_with_strangers", "games_per_adult", "repeat_game_share",
@@ -4230,6 +4528,7 @@ CSV_HEADERS = {
     "groups_results.csv": GROUP_HEADER,
     "sex_results.csv": SEX_HEADER,
     "visit_results.csv": VISIT_HEADER,
+    "env_results.csv": ENV_HEADER,
     "thermal_results.csv": THERMAL_HEADER,
     "profiles_results.csv": PROFILE_HEADER,
     "bench_results.csv": BENCH_HEADER,
@@ -4481,6 +4780,7 @@ class BatchRun:
         self.group_rows = []
         self.sex_rows = []
         self.visit_rows = []
+        self.env_rows = []
         self.done = 0
         self.current = None
 
@@ -4521,6 +4821,7 @@ class BatchRun:
                 self.group_rows += m.group_rows
                 self.sex_rows += m.sex_rows
                 self.visit_rows += m.visit_rows
+                self.env_rows += m.env_rows
                 self.done += 1
                 self.current = None
         return self.done >= len(self.jobs)
@@ -4538,7 +4839,7 @@ BATCH_OUTPUTS = [("ablation_results.csv", "ablation_rows"), ("regression_fingerp
                  ("family_timeseries.csv", "family_rows"), ("profiles_results.csv", "profile_rows"),
                  ("bench_results.csv", "bench_rows"), ("thermal_results.csv", "thermal_rows"),
                  ("groups_results.csv", "group_rows"), ("sex_results.csv", "sex_rows"),
-                 ("visit_results.csv", "visit_rows")]
+                 ("visit_results.csv", "visit_rows"), ("env_results.csv", "env_rows")]
 
 
 def batch_outputs(b):
@@ -6533,6 +6834,131 @@ def t_visit_agent_youth_and_groups():
     for lead in m.group_leads:
         assert all(q.in_park == lead.in_park for q in lead.grp_adults)
         assert all(c.in_park == lead.in_park for c in lead.grp_children)
+
+
+# --- Moduł 9: hałas, powietrze, atraktory ---
+def _env_model(park="staszica", **kw):
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parki", "srodowisko")
+    with open(os.path.join(d, "park_%s.geojson" % park), encoding="utf-8") as f:
+        g = json.load(f)
+    g["features"] = [x for x in g["features"] if x["properties"].get("layer") == "roads"]
+    net = PathNetwork.from_geojson(g, drop_loops=True)
+    base = dict(compat_core=True, compat_N=60, network_cleanup=True, player_speed=2.0, log_games=False,
+                rest_on=True, rest_zone_file=os.path.join(d, "park_%s_lawki_srodowisko.geojson" % park),
+                frail_share=0.3)
+    base.update(kw)
+    return Model(Params(**base), seed=zlib.crc32(sys._getframe(1).f_code.co_name.encode("utf-8")), network=net)
+
+
+def t_env_off_is_inert():
+    m = _env_model()
+    assert m.env is None and m.bench_hops is None
+    m.run(100)
+    assert all(p.env_stops == 0 and p.env_rest_n == 0 and p.env_edge_n == 0 for p in m.players)
+
+
+def t_env_data_loaded():
+    m = _env_model(noise_on=True, att_on=True, att_stop_on=True)
+    e = m.env
+    assert e.zone_L and e.edge_L and e.edge_stop and e.zone_att, (len(e.zone_L), len(e.edge_L))
+    assert all(50.0 <= v <= 80.0 for v in e.zone_L.values())
+    assert 55.0 <= e.park_L <= 75.0, e.park_L     # Staszica: cały ≥ 55 dB LDWN
+    assert m.bench_hops is not None               # wybór ławki włączony przez N1/R1
+
+
+def t_env_noise_recovery_curve():
+    m = _env_model(noise_on=True)
+    e = m.env
+    p = m.players[0]
+    p.frail = p.aided = False
+    for L, r in ((45.0, 1.0), (50.0, 1.0), (65.0, 1.0 - 0.5 * 0.37), (80.0, 0.63), (90.0, 0.63)):
+        e.zone_L[-1] = L
+        assert abs(e.recovery(p, -1) - r) < 1e-9, (L, e.recovery(p, -1))
+    # H-f a: jedna krzywa; wrażliwość tylko na żądanie
+    p.frail, p.sex = True, "F"
+    e.zone_L[-1] = 80.0
+    assert abs(e.recovery(p, -1) - 0.63) < 1e-9
+    m.p.noise_r_older_female_mult = 1.3
+    assert abs(e.recovery(p, -1) - (1 - 0.37 * 1.3)) < 1e-9
+    m.p.noise_recovery_on = False
+    assert e.recovery(p, -1) == 1.0
+
+
+def t_env_bench_cost_signs():
+    m = _env_model(noise_on=True, att_on=True)
+    e = m.env
+    p = m.players[0]
+    p.frail = p.aided = False
+    e.zone_L[-1], e.zone_L[-2] = 65.0, 50.0
+    e.zone_att[-1] = [0.0] * 5
+    e.zone_att[-2] = [1.0, 0.0, 0.0, 0.0, 0.0]          # woda przed ławką
+    c_loud, c_quiet = e.bench_cost(p, p, -1), e.bench_cost(p, p, -2)
+    assert abs(c_loud - 30.0 * 0.05 * 10) < 1e-9          # 10 dB ponad L0 = 15 m kary
+    assert abs(c_quiet + 30.0 * math.log(1.5)) < 1e-9     # A = 1, w = 0,5
+    p.frail = True                                         # R2: starsi woda × 1,2
+    assert abs(e.bench_cost(p, p, -2) + 30.0 * math.log(1.6)) < 1e-9
+
+
+def t_env_quiet_benches_preferred():
+    """N1: przy silnej wadze hałasu odpoczynki przenoszą się na cichsze ławki."""
+    a = _env_model(park="zachodni", compat_N=80, noise_on=True, noise_beta_bench=0.0, noise_beta_path=0.0,
+                   noise_recovery_on=False, env_export=True, end_cycle=1500)
+    b = _env_model(park="zachodni", compat_N=80, noise_on=True, noise_beta_bench=1.0, noise_beta_path=0.0,
+                   noise_recovery_on=False, env_export=True, end_cycle=1500)
+    for m in (a, b):
+        while m.cycle <= m.p.end_cycle:
+            m.step()
+    la = sum(p.env_rest_L for p in a.players) / max(1, sum(p.env_rest_n for p in a.players))
+    lb = sum(p.env_rest_L for p in b.players) / max(1, sum(p.env_rest_n for p in b.players))
+    ha = sum(p.env_rest_65 for p in a.players) / max(1, sum(p.env_rest_n for p in a.players))
+    hb = sum(p.env_rest_65 for p in b.players) / max(1, sum(p.env_rest_n for p in b.players))
+    assert sum(p.env_rest_n for p in b.players) > 20 and lb < la - 1.0 and hb < ha, (la, lb, ha, hb)
+    assert b.env_rows and len(b.env_rows[0]) == len(ENV_HEADER)
+
+
+def t_env_att_stop():
+    m = _env_model(park="szczytnicki", compat_N=60, att_stop_on=True, att_stop_p=1.0, rest_on=False,
+                   rest_zone_file="")
+    m.run(400)
+    st = sum(p.env_stops for p in m.players)
+    assert st > 0, st
+    cyc = int(round(45 / 1.5))
+    assert all(0 <= p.env_stop_left <= 40 for p in m.players)
+    assert cyc > 0
+
+
+def t_env_stop_does_not_change_other_draws():
+    """R3 losuje osobnym generatorem: przy p_stop = 0 przebieg identyczny jak bez modułu."""
+    a = _env_model(rest_on=False, rest_zone_file="")
+    b = _env_model(rest_on=False, rest_zone_file="", att_stop_on=True, att_stop_p=0.0)
+    a.run(300)
+    b.run(300)
+    assert [p.location for p in a.players] == [p.location for p in b.players]
+    assert a.nb_game == b.nb_game
+
+
+def t_env_air_requires_5c():
+    try:
+        _env_model(air_on=True, air_mode="class")
+        raise AssertionError("brak błędu")
+    except ModelError:
+        pass
+
+
+def t_env_air_class_multiplier():
+    m = _env_model(bank_on=True, visit_mode="agent", visit_profile_on=True, air_on=True, air_mode="class",
+                   air_class=5)
+    assert m.env.visit_mult(12) == 0.62
+    m.p.air_mode, m.p.air_on = "table", False
+    assert m.env.visit_mult(12) == 1.0
+
+
+def t_env_air_table():
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parki", "srodowisko", "air_hourly.csv")
+    m = _env_model(bank_on=True, visit_mode="agent", visit_profile_on=True, air_on=True, air_file=d,
+                   thermal_month=3)
+    v = [m.env.visit_mult(h) for h in range(24)]
+    assert all(0.9 < x <= 1.0 for x in v) and min(v) < 0.995, v
 
 
 TESTS = [(name[2:], fn) for name, fn in sorted(globals().items()) if name.startswith("t_") and callable(fn)]
