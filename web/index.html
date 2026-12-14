@@ -1,0 +1,2240 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SIPD w przeglądarce</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+:root {
+  color-scheme: light;
+  --ground: #f2f4ee;
+  --panel: #fbfcf8;
+  --ink: #1c2520;
+  --muted: #5d6a61;
+  --line: #d5dbd0;
+  --park: #3f6b4a;
+  --path: #9a5b34;
+  --accent: #b5731a;
+  --good: #2f7d46;
+  --bad: #b3372b;
+  --focus: #1f6fb2;
+  --cell-neutral: 242, 244, 238;
+  --font-body: "IBM Plex Sans", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-label: "IBM Plex Sans Condensed", "Arial Narrow", "IBM Plex Sans", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --ground: #121714; --panel: #19201b; --ink: #e2e8e0; --muted: #98a59b; --line: #2d3830;
+    --park: #7fb08a; --path: #c98a5f; --accent: #e0a24a; --good: #6cc38a; --bad: #ef7a6c; --focus: #6fb1ea;
+    --cell-neutral: 25, 32, 27;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ground: #121714; --panel: #19201b; --ink: #e2e8e0; --muted: #98a59b; --line: #2d3830;
+  --park: #7fb08a; --path: #c98a5f; --accent: #e0a24a; --good: #6cc38a; --bad: #ef7a6c; --focus: #6fb1ea;
+  --cell-neutral: 25, 32, 27;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; }
+body {
+  background: var(--ground); color: var(--ink); font: 14px/1.5 var(--font-body);
+  padding: env(safe-area-inset-top, 0px) 16px env(safe-area-inset-bottom, 0px);
+}
+h1, h2, h3 { font-family: var(--font-label); font-weight: 600; text-wrap: balance; margin: 0; }
+h1 { font-size: 22px; letter-spacing: .01em; }
+h2 { font-size: 16px; }
+h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+button, select, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.mono, .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+header.top {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 20px;
+  padding-block: 16px 12px; border-bottom: 1px solid var(--line);
+}
+header.top p { margin: 0; color: var(--muted); max-width: 70ch; }
+.top a.btn { text-decoration: none; color: inherit; }
+.status { margin-left: auto; font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.status b { color: var(--ink); font-weight: 500; }
+.lang { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.lang button { border: 0; background: transparent; padding: 3px 9px; cursor: pointer; font-family: var(--font-label); font-weight: 500; font-size: 12px; color: var(--muted); }
+.lang button[aria-pressed="true"] { background: var(--ink); color: var(--ground); }
+
+nav.tabs { display: flex; gap: 4px; padding-block: 10px; flex-wrap: wrap; }
+nav.tabs button {
+  border: 1px solid var(--line); background: transparent; padding: 6px 14px; border-radius: 6px; cursor: pointer;
+  font-family: var(--font-label); font-weight: 500;
+}
+nav.tabs button[aria-selected="true"] { background: var(--ink); color: var(--ground); border-color: var(--ink); }
+
+.layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; padding-block: 4px 32px; }
+@media (max-width: 860px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+
+aside.params { display: flex; flex-direction: column; gap: 8px; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.btn {
+  border: 1px solid var(--line); background: var(--panel); padding: 6px 12px; border-radius: 6px; cursor: pointer;
+}
+.btn.primary { background: var(--park); border-color: var(--park); color: var(--ground); font-weight: 600; }
+.btn:disabled { opacity: .5; cursor: default; }
+details.cat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+details.cat > summary {
+  cursor: pointer; padding: 8px 12px; font-family: var(--font-label); font-weight: 600; font-size: 13px;
+  letter-spacing: .03em; list-style-position: inside;
+}
+.fields { display: grid; gap: 6px; padding: 4px 12px 12px; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 8px; align-items: center; }
+.field label { font-size: 12.5px; color: var(--muted); }
+.field input[type="number"], .field input[type="text"], .field select {
+  width: 100%; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--ground);
+  font-family: var(--font-mono); font-size: 12.5px;
+}
+.field input[type="checkbox"] { justify-self: start; width: 16px; height: 16px; accent-color: var(--park); }
+.controls .field { grid-template-columns: auto minmax(110px, 190px); }
+.field.stack { grid-template-columns: minmax(0, 1fr); }
+.field.wide { grid-template-columns: minmax(0, 1fr) 170px; }
+.field input[type="file"] { max-width: 100%; font-size: 12px; }
+.field.restart label::after { content: " ↻"; color: var(--accent); }
+.hint { font-size: 12px; color: var(--muted); margin: 0; }
+label.radio { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+ol.steps { padding-left: 20px; display: grid; gap: 4px; }
+ol.steps code { overflow-wrap: anywhere; }
+.source { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; }
+
+.results { min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.displays { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 1100px) { .displays { grid-template-columns: minmax(0, 1fr); } }
+figure.display { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+figure.display figcaption { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+figure.display canvas.map { width: 100%; aspect-ratio: 1 / 1; display: block; border-radius: 4px; cursor: crosshair; }
+.chart-box { position: relative; height: 240px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
+.legend span::before {
+  content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px;
+  background: var(--c); vertical-align: 0;
+}
+.stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+.stat dt { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-family: var(--font-label); }
+.stat dd { margin: 0; font-family: var(--font-mono); font-size: 15px; }
+
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; display: grid; gap: 10px; }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-family: var(--font-label); font-weight: 600; color: var(--muted); }
+td.num, th.num { text-align: right; }
+.ok { color: var(--good); font-weight: 600; }
+.fail { color: var(--bad); font-weight: 600; }
+progress { width: 100%; height: 10px; accent-color: var(--park); }
+.msg { padding: 8px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); }
+.msg.error { border-color: var(--bad); color: var(--bad); }
+.msg.warn { border-color: var(--accent); }
+.loading { position: fixed; inset: 0; display: grid; place-items: center; background: var(--ground); z-index: 10; }
+.loading .box { display: grid; gap: 10px; max-width: 420px; padding: 16px; }
+ul.plain, ol.plain { margin: 0; padding-left: 18px; }
+code { font-family: var(--font-mono); font-size: 12.5px; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+<script src="i18n.js"></script>
+<script src="ux.js"></script>
+</head>
+<body>
+
+<div class="loading" id="loading">
+  <div class="box">
+    <h2>Ładowanie Pythona (Pyodide)…</h2>
+    <progress id="loadBar"></progress>
+    <p class="hint" id="loadMsg" data-noi18n>Pierwsze uruchomienie pobiera ok. 10 MB, potem przeglądarka trzyma to w pamięci podręcznej.</p>
+    <div id="loadPick" hidden>
+      <p class="hint">Nie udało się wczytać <code>sipd.py</code> obok strony (strona otwarta jako plik?). Wskaż plik ręcznie albo uruchom <code>python -m http.server</code> w katalogu <code>web/</code>.</p>
+      <input type="file" id="pySrcFile" accept=".py">
+    </div>
+  </div>
+</div>
+
+<header class="top">
+  <h1>SIPD – przestrzenny dylemat więźnia</h1>
+  <p>Port modelu <code>SIPD.gaml</code> do Pythona, uruchamiany w przeglądarce. Parametry z oznaczeniem ↻ działają po ponownej inicjalizacji.</p>
+  <div class="status" id="status"><span>cykl</span> <b id="stCycle">–</b> · <span>gier</span> <b id="stGames">–</b> · <span>sieć</span> <b id="stNet">–</b></div>
+  <button type="button" class="btn small" id="btnTour">Samouczek</button>
+  <a class="btn small" href="modele.html" id="lnkModels">Modele doktoratu</a>
+  <div class="lang" role="group" aria-label="Język / Language">
+    <button type="button" data-lang="pl" lang="pl">PL</button><button type="button" data-lang="en" lang="en">EN</button>
+  </div>
+</header>
+
+<main id="main">
+<nav class="tabs" role="tablist">
+  <button role="tab" aria-selected="true" data-tab="sim" id="tab-sim">Symulacja</button>
+  <button role="tab" aria-selected="false" data-tab="batch" id="tab-batch">Eksperymenty batch</button>
+  <button role="tab" aria-selected="false" data-tab="gama" id="tab-gama">GAMA</button>
+  <button role="tab" aria-selected="false" data-tab="tests" id="tab-tests">Testy</button>
+  <button role="tab" aria-selected="false" data-tab="about" id="tab-about">O modelu</button>
+</nav>
+
+<!-- SYMULACJA -->
+<section data-panel="sim" class="layout">
+  <aside class="params" role="region">
+    <h2 class="sr-only">Ustawienia</h2>
+    <div class="controls">
+      <button class="btn primary" id="btnInit">Inicjalizuj</button>
+      <button class="btn" id="btnRun" data-noi18n disabled>Start</button>
+      <button class="btn" id="btnStep" disabled>Krok</button>
+    </div>
+    <p class="hint">Skróty: <kbd>spacja</kbd> start/pauza, <kbd>→</kbd> krok</p>
+    <div class="field"><label for="speed">Cykli na klatkę</label>
+      <input type="number" id="speed" min="1" max="500" value="5"></div>
+    <div class="field"><label for="seed">Seed (puste = losowy)</label>
+      <input type="text" id="seed" placeholder="losowy"></div>
+    <div class="field wide"><label for="preset">Wczytaj ustawienia z</label>
+      <select id="preset"><option value="">—</option></select></div>
+    <p class="hint" id="presetDesc" data-noi18n></p>
+    <div class="source">
+    <h3>Park</h3>
+    <div class="field stack"><label for="geoFile">Sieć ścieżek (GeoJSON)</label>
+      <input type="file" id="geoFile" accept=".geojson,.json"></div>
+    <div class="field"><label for="geoFix" title="Łączenie rozłącznych kawałków (do 50 m), ścieżek równoległych (3 m), skrzyżowań (6 m) i ślepych końców (25 m), jak w PD">Popraw sieć z OSM</label>
+      <input type="checkbox" id="geoFix" checked></div>
+    <p class="hint" id="geoInfo" data-noi18n>Brak pliku – użyta będzie syntetyczna sieć parkowa. Wczytaj <code>includes/gis/drogi.geojson</code>, żeby odtworzyć park.</p>
+    <details class="hint file-spec"><summary>Format pliku i przykład</summary>
+      <ul class="plain">
+        <li>Ścieżki to linie (LineString, MultiLineString); inne geometrie (np. poligony krzewów) są pomijane.</li>
+        <li>Linie muszą kończyć się na skrzyżowaniach: odcinek między dwoma skrzyżowaniami to osobna linia (w QGIS: Wektor → Narzędzia geometrii → Podziel liniami). Linie, które się tylko przecinają, nie tworzą skrzyżowania.</li>
+        <li>Współrzędne w metrach (dowolny układ płaski, np. EPSG:2180) albo w stopniach (WGS 84). „Popraw sieć z OSM” łączy rozłączne kawałki i upraszcza sieć.</li>
+      </ul>
+      <a href="przyklad_park.geojson" download>Pobierz przykładowy plik (GeoJSON z siecią ścieżek)</a>
+    </details>
+    <div class="field wide"><label for="parkSel">Park z OSM</label>
+      <select id="parkSel">
+        <option>Park Staszica</option>
+        <option>Park Szczytnicki</option>
+        <option>Park Południowy</option>
+        <option>Park Grabiszyński</option>
+        <option>Park Zachodni</option>
+        <option value="__custom">inna nazwa…</option>
+      </select></div>
+    <div id="parkGallery"></div>
+    <div class="field wide" id="parkCustomRow" hidden><label for="parkCustom">Nazwa w OSM</label>
+      <input type="text" id="parkCustom" placeholder="np. Park Tołpy"></div>
+    <div class="controls">
+      <button class="btn" id="btnParkLib" title="Park z biblioteki strony, już po poprawkach, bez pobierania z OSM">Wczytaj gotowy</button>
+      <button class="btn" id="btnParkOsm" title="Ścieżki parku z Overpass API (Wrocław), z poprawkami sieci jak w PD">Pobierz z OSM</button>
+      <button class="btn" id="btnParkSave" disabled>Zapisz GeoJSON</button>
+    </div>
+    </div>
+    <div class="source">
+    <h3>Strefy odpoczynku</h3>
+    <div class="field stack"><label for="zoneFile">Plik GeoJSON z punktami</label>
+      <input type="file" id="zoneFile" accept=".geojson,.json"></div>
+    <div class="controls">
+      <button class="btn" id="btnOsmZones" title="Ławki (amenity=bench) i stoły piknikowe (leisure=picnic_table) z OpenStreetMap w obrysie wczytanej sieci">Pobierz ławki i stoły z OSM</button>
+      <button class="btn" id="btnSaveZones" disabled>Zapisz strefy (GeoJSON)</button>
+    </div>
+    <p class="hint" id="zoneInfo" data-noi18n></p>
+    </div>
+    <div class="controls"><button class="btn small" id="btnLink">Link z ustawieniami</button>
+      <button class="btn small" id="btnReset">Przywróć domyślne</button></div>
+    <p class="hint" id="setInfo" data-noi18n></p>
+    <div id="paramForm"></div>
+  </aside>
+
+  <div class="results">
+    <div class="try-banner" id="tryBanner" hidden data-noi18n></div>
+    <div id="messages"></div>
+    <div class="scope-note"><p>Model badawczy: sprawdza spójność założeń teorii kooperacji, nie przewiduje zachowań ludzi ani nie ocenia projektu parku. Wynik jest względny: porównuj warianty przy tych samych założeniach. Więcej w zakładce „O modelu”.</p></div>
+    <p class="sr-only" id="mapLive" data-noi18n></p>
+    <dl class="stats" id="stats"></dl>
+    <div class="displays">
+      <figure class="display">
+        <figcaption><h3>abc – mapa i relacje</h3>
+          <select id="layer" aria-label="Warstwa komórek">
+            <option value="summary">komórki: średni feedback</option>
+            <option value="disorder">komórki: disorder</option>
+            <option value="encounters">komórki: spotkania powtórne</option>
+          </select>
+        </figcaption>
+        <canvas class="map" id="mapMain" width="720" height="720"></canvas>
+        <div id="mapScale" hidden data-noi18n></div>
+      </figure>
+      <figure class="display">
+        <figcaption><h3 id="memTitle" data-noi18n>agent_memory</h3><span class="hint">kliknij agenta na mapie, żeby go wybrać</span></figcaption>
+        <canvas class="map" id="mapMem" width="720" height="720"></canvas>
+      </figure>
+    </div>
+    <div class="legend" id="legend"></div>
+    <div class="displays">
+      <figure class="display">
+        <figcaption><h3>Score (wynik na 1000 gier)</h3></figcaption>
+        <div class="chart-box"><canvas id="chartScore"></canvas></div>
+      </figure>
+      <figure class="display">
+        <figcaption><h3>Pamięć partnerów (Dunbar)</h3></figcaption>
+        <div class="chart-box"><canvas id="chartDunbar"></canvas></div>
+      </figure>
+      <figure class="display">
+        <figcaption><h3>Udziały charakterów (ewolucja)</h3></figcaption>
+        <div class="chart-box"><canvas id="chartShares"></canvas></div>
+      </figure>
+    </div>
+    <div class="panel" id="repPanel" hidden data-noi18n>
+      <h2 id="repTitle"></h2>
+      <p class="hint mono" id="repProg"></p>
+      <div class="controls"><button class="btn" id="repStop">Zatrzymaj</button></div>
+      <div class="table-wrap" id="repTable"></div>
+    </div>
+    <div class="panel" id="cmpPanel" data-noi18n></div>
+    <div class="panel">
+      <h2>Pliki wynikowe</h2>
+      <p class="hint">Odpowiedniki plików z <code>results/</code> dla bieżącego przebiegu. <code>ablation_results.csv</code> powstaje w cyklu <code>end_cycle</code>. <code>config.json</code> zapisuje ustawienia przebiegu, seed, sieć i wersję modelu.</p>
+      <div class="controls" id="simDownloads"></div>
+    </div>
+  </div>
+</section>
+
+<!-- BATCH -->
+<section data-panel="batch" hidden>
+  <div class="panel">
+    <h2>Eksperymenty batch z SIPD.gaml</h2>
+    <p class="hint">Oryginalne ustawienia to 30 powtórzeń × 50 000 cykli, co w przeglądarce zajmie bardzo długo. Domyślnie skracam je poniżej; wpisz pełne wartości, jeśli chcesz odtworzyć eksperyment wiernie.</p>
+    <div class="controls">
+      <div class="field"><label for="bExp">Eksperyment</label><select id="bExp"></select></div>
+      <div class="field"><label for="bRepeat">Powtórzenia</label><input type="number" id="bRepeat" min="1" value="3"></div>
+      <div class="field"><label for="bEnd">end_cycle</label><input type="number" id="bEnd" min="1" value="2000"></div>
+      <div class="field"><label for="bSeed">Seed eksperymentu</label><input type="text" id="bSeed" placeholder="z eksperymentu" data-noi18n></div>
+      <button class="btn primary" id="bRun">Uruchom</button>
+      <button class="btn" id="bStop" disabled>Zatrzymaj</button>
+    </div>
+    <p id="bDesc" data-noi18n style="margin: 0"></p>
+    <p class="hint" id="bSpec"></p>
+    <progress id="bProg" value="0" max="1"></progress>
+    <p class="hint mono" id="bProgTxt" data-noi18n>—</p>
+    <div class="table-wrap" id="bSummary"></div>
+    <div class="box-plot" id="bBox" hidden>
+      <h2>Rozkład wyniku w wariantach</h2>
+      <div class="controls"><select id="bBoxMetric" aria-label="Wynik na wykresie" data-nosort></select></div>
+      <canvas id="bBoxCanvas"></canvas>
+      <div class="table-wrap" id="bStab"></div>
+    </div>
+    <div class="box-plot" id="bHeatBox" hidden>
+      <h2>Mapa ciepła: dwa zmieniane parametry</h2>
+      <p class="hint">Średnia wybranego wyniku w każdej kombinacji; kolor od najniższej (fioletowy) do najwyższej (żółty) wartości.</p>
+      <canvas id="bHeat" class="heat"></canvas>
+    </div>
+    <div class="table-wrap" id="bTable"></div>
+    <div class="controls" id="bDownloads"></div>
+  </div>
+  <div class="panel" id="parksPanel">
+    <h2>Wszystkie parki z biblioteki</h2>
+    <p class="hint">Ustawienia z zakładki Symulacja na każdym parku z biblioteki, bez animacji, z seedami od 1 do podanej liczby. Przy „20 na km ścieżki” liczba agentów (compat_N) rośnie z długością ścieżek, jak w „Co wypróbować”; to działa przy włączonym rdzeniu zgodności (compat_core).</p>
+    <div class="controls">
+      <div class="field"><label for="vCycles">Cykle</label><input type="number" id="vCycles" min="1" value="3000"></div>
+      <div class="field"><label for="vSeeds">Liczba seedów</label><input type="number" id="vSeeds" min="1" max="30" value="3"></div>
+      <div class="field wide"><label for="vN">Liczba agentów</label>
+        <select id="vN" data-nosort><option value="density">20 na km ścieżki</option><option value="params">z ustawień</option></select></div>
+      <button class="btn primary" id="vRun">Porównaj parki</button>
+      <button class="btn" id="vStop" disabled>Zatrzymaj</button>
+    </div>
+    <p class="hint mono" id="vProg" data-noi18n>—</p>
+    <div class="table-wrap" id="vTable" data-noi18n></div>
+    <div class="box-plot" id="vBox" hidden>
+      <h2>Wynik w parkach</h2>
+      <div class="controls"><select id="vMetric" aria-label="Wynik na wykresie" data-nosort></select></div>
+      <canvas id="vCanvas"></canvas>
+    </div>
+    <div class="controls"><button class="btn" id="vDl" disabled>parks.csv</button></div>
+  </div>
+  <div class="panel" id="multiPanel">
+    <h2>Wiele projektów: ranking</h2>
+    <p class="hint">Każdy plik GeoJSON to jeden projekt (wariant sieci ścieżek). Wszystkie projekty liczone są z ustawieniami z zakładki Symulacja i z tymi samymi seedami, bez animacji, z poprawkami sieci jak dla parków z biblioteki; tabela szereguje je od najniższej średniej wybranego wyniku. Przy „20 na km ścieżki” liczba agentów (compat_N) rośnie z długością ścieżek, gdy włączony jest rdzeń zgodności (compat_core).</p>
+    <div class="field stack"><label for="mFiles">Pliki projektów (.geojson, .json)</label>
+      <input type="file" id="mFiles" accept=".geojson,.json" multiple></div>
+    <p class="hint" id="mInfo" data-noi18n></p>
+    <div class="controls">
+      <div class="field"><label for="mCycles">Cykle</label><input type="number" id="mCycles" min="1" value="3000"></div>
+      <div class="field"><label for="mSeeds">Liczba seedów</label><input type="number" id="mSeeds" min="1" max="30" value="5"></div>
+      <div class="field wide"><label for="mN">Liczba agentów</label>
+        <select id="mN" data-nosort><option value="density">20 na km ścieżki</option><option value="params">z ustawień</option></select></div>
+      <div class="field wide"><label for="mMetric">Ranking według</label><select id="mMetric" data-nosort></select></div>
+      <button class="btn primary" id="mRun" disabled>Policz ranking</button>
+      <button class="btn" id="mStop" disabled>Zatrzymaj</button>
+    </div>
+    <p class="hint mono" id="mProg" data-noi18n>—</p>
+    <div class="table-wrap" id="mTable" data-noi18n></div>
+    <div class="box-plot" id="mBox" hidden><canvas id="mCanvas"></canvas></div>
+    <div class="controls"><button class="btn" id="mDl" disabled>projects.csv</button></div>
+  </div>
+</section>
+
+<!-- GAMA -->
+<section data-panel="gama" hidden>
+  <div class="panel">
+    <h2>Obliczenia w GAMA</h2>
+    <p class="hint">GAMA nie działa w przeglądarce. Strona przygotowuje model <code>SIPD.gaml</code> z ustawieniami i siecią z zakładki Symulacja, a wyniki z GAMA pokazuje obok Pythona z tymi samymi ustawieniami i seedami. Potrzebna jest GAMA 2025.6.</p>
+    <div class="controls" role="radiogroup" aria-label="Sposób liczenia w GAMA">
+      <label class="radio"><input type="radio" name="gMode" value="pkg" checked> Pakiet: GAMA uruchamiasz sam</label>
+      <label class="radio"><input type="radio" name="gMode" value="server"> Połączenie z GAMA na tym komputerze</label>
+    </div>
+    <div class="controls">
+      <div class="field wide"><label for="gSeeds">Seedy</label><input type="text" id="gSeeds" value="1, 2, 3, 4, 5"></div>
+    </div>
+    <p class="hint" id="gCycles" data-noi18n></p>
+    <div data-gmode="pkg">
+      <ol class="hint steps">
+        <li>Pobierz pakiet: model GAML z bieżącymi ustawieniami, sieć w plikach SHP i skrypty uruchomienia.</li>
+        <li>Rozpakuj go i uruchom <code>bash run_gama.sh /ścieżka/do/GAMA</code> (Windows: <code>run_gama.bat C:\ścieżka\do\GAMA</code>) albo otwórz model w oknie GAMA (opis w README.txt).</li>
+        <li>Wczytaj tu plik <code>results/compat_results_….csv</code>.</li>
+      </ol>
+      <div class="controls">
+        <button class="btn primary" id="gPkg">Pobierz pakiet (ZIP)</button>
+      </div>
+      <div class="field stack"><label for="gFile">Wyniki z GAMA (compat_results_….csv)</label><input type="file" id="gFile" accept=".csv"></div>
+    </div>
+    <div data-gmode="server" hidden>
+      <ol class="hint steps">
+        <li>Pobierz pakiet i rozpakuj go do jednego folderu (kolejne pakiety do tego samego).</li>
+        <li>Uruchom GAMA jako serwer: <code>gama-headless.sh -socket 6868</code> w katalogu <code>headless</code> GAMA (Windows: <code>gama-headless.bat -socket 6868</code>).</li>
+        <li>Podaj pełną ścieżkę folderu z pakietem i kliknij „Licz w GAMA”. Przeglądarka może zapytać o zgodę na połączenie z tym komputerem.</li>
+      </ol>
+      <div class="controls">
+        <div class="field wide"><label for="gUrl">Adres serwera GAMA</label><input type="text" id="gUrl" value="ws://localhost:6868" data-noi18n></div>
+        <div class="field wide"><label for="gDir">Folder z pakietem</label><input type="text" id="gDir" placeholder="np. /home/ja/sipd_gama"></div>
+      </div>
+      <div class="controls">
+        <button class="btn" id="gPkg2">Pobierz pakiet (ZIP)</button>
+        <button class="btn primary" id="gRun">Licz w GAMA</button>
+        <button class="btn" id="gStop" disabled>Zatrzymaj</button>
+      </div>
+    </div>
+    <p class="hint mono" id="gProg" data-noi18n>—</p>
+    <p class="hint" id="gParams" data-noi18n></p>
+    <div class="table-wrap" id="gTable" data-noi18n></div>
+    <p class="hint" id="gNote" data-noi18n></p>
+    <div class="box-plot" id="gBox" hidden>
+      <h2>GAMA i Python</h2>
+      <div class="controls"><select id="gMetric" aria-label="Wynik na wykresie" data-nosort></select></div>
+      <canvas id="gCanvas"></canvas>
+    </div>
+    <div class="table-wrap" id="gSeedTable" data-noi18n></div>
+    <div class="controls"><button class="btn" id="gDl" disabled>gama_python.csv</button></div>
+  </div>
+</section>
+
+<!-- TESTY -->
+<section data-panel="tests" hidden>
+  <div class="panel">
+    <h2>Testy (odpowiedniki <code>experiment … type: test</code>)</h2>
+    <div class="controls"><button class="btn primary" id="tRun">Uruchom testy</button><span class="hint" id="tSummary"></span></div>
+    <div class="table-wrap" id="tTable"></div>
+  </div>
+</section>
+
+<!-- O MODELU -->
+<section data-panel="about" hidden>
+  <div class="panel" style="max-width: 78ch">
+    <h2>O modelu</h2>
+    <h3>Czym jest model</h3>
+    <p>SIPD (Spatial Iterated Prisoner's Dilemma) to model agentowy spotkań w parku. Agenci chodzą po sieci ścieżek, a gdy znajdą się blisko siebie, spotykają się i rozgrywają rundę gry w dylemat więźnia. Model pozwala sprawdzić, jak wielkość parku, układ ścieżek i sposób poruszania się wpływają na to, kto kogo spotyka ponownie, oraz czy reguły kooperacji znane z teorii gier działają razem w przestrzeni.</p>
+    <h3>Zakres stosowania</h3>
+    <ul class="plain">
+      <li>SIPD jest modelem badawczym. Sprawdza, czy regularności kooperacji z teorii gier (stały udział oszustów, przetrwanie altruistów, limit Dunbara, reguła Hamiltona) pozostają spójne, gdy działają razem w przestrzeni parku. Nie przewiduje zachowań konkretnych ludzi.</li>
+      <li>Wyniki nie są oceną bezpieczeństwa, jakości ani zgodności projektu parku z przepisami.</li>
+      <li>Wynik jest względny: ma sens porównanie wariantów (układ sieci, parametry) przy tych samych założeniach i seedach.</li>
+      <li>Strona sprawdza zgodność tego portu z modelem GAMA (zakładka GAMA). Założenia modelu i ich źródła opisują publikacje o modelu, nie ta strona.</li>
+    </ul>
+    <h3>Ile powtórzeń wystarczy</h3>
+    <p>Model jest losowy, więc jeden przebieg nie wystarcza do oceny układu. Uruchom ten sam wariant z kilkoma seedami i sprawdź kolumnę „pewność” w tabelach porównań i pod wykresem przeglądu wsadowego. Pewność to połowa 95% przedziału ufności średniej wyrażona jako procent średniej. Strona sprawdza też, czy współczynnik zmienności (CV, odchylenie standardowe podzielone przez średnią) przestał się zmieniać przy ostatnich seedach, zgodnie z podejściem Lee i in. (2015). Znak ✓ oznacza przedział węższy niż ±10% i stabilny CV. W przeciwnym razie strona podaje przybliżoną liczbę seedów potrzebną do ±10%: n ≈ (1,96·CV/0,1)². Warianty porównuj przy tych samych seedach.</p>
+    <p class="hint" data-noi18n>Lee, J.-S., Filatova, T., Ligmann-Zielinska, A., Hassani-Mahmooei, B., Stonedahl, F., Lorscheid, I., Voinov, A., Polhill, J. G., Sun, Z., Parker, D. C. (2015). The complexities of agent-based modeling output analysis. Journal of Artificial Societies and Social Simulation 18(4), 4.</p>
+    <h3>Jak działa</h3>
+    <ul class="plain">
+      <li>Agenci idą wzdłuż ścieżek ze stałą prędkością. Spacerowicz na każdym skrzyżowaniu wybiera losowo kolejną ścieżkę.</li>
+      <li>W każdym cyklu agent losuje partnera spośród osób w zasięgu widzenia, liczonym w linii prostej albo po ścieżkach. Para, która grała w ostatnich cyklach, nie gra od razu ponownie.</li>
+      <li>Każde spotkanie to runda gry: każdy z dwojga współpracuje (C) albo zdradza (D), a wypłaty wynikają z macierzy T, R, P, S. Strategie (charaktery) to m.in. TFT, ALLC, ALLD, GRIM i WSLS oraz uczące się QLEARN i AQLEARN.</li>
+      <li>Agent pamięta partnerów i historię gier z każdym z nich. Limit Dunbara ogranicza liczbę pamiętanych partnerów: po jego przekroczeniu agent zapomina partnera widzianego najdawniej.</li>
+      <li>Moduły dodatkowe są domyślnie wyłączone: ewolucja strategii przez naśladowanie lepszych, pokrewieństwo, rotacja odwiedzających, wejścia i cele ruchu, osoby przechodzące przez park, warianty sieci i strefy odpoczynku.</li>
+      <li>Rdzeń zgodności (<code>compat_core</code>) zostawia tylko strategie klasyczne i ruch losowy po sieci; wyłącza uczenie, disorder, kotwicę charakteru i ruch zależny od doświadczeń. W rdzeniu gra nie wpływa na to, dokąd idą agenci.</li>
+    </ul>
+    <h3>Jak używać</h3>
+    <ol class="plain">
+      <li>Wybierz sieć: gotowy park z biblioteki (OpenStreetMap, Wrocław), park pobrany z OSM albo własny plik GeoJSON. Bez pliku model używa sieci syntetycznej.</li>
+      <li>Ustaw najważniejsze parametry w panelu po lewej; pozostałe są pod przyciskiem „Pokaż wszystkie parametry”. Pole „Wczytaj ustawienia z” bierze ustawienia gotowego eksperymentu.</li>
+      <li>Kliknij Inicjalizuj, potem Start (spacja) albo Krok (→).</li>
+      <li>Obserwuj mapę komórek i linie relacji. Kliknij agenta, żeby zobaczyć jego pamięć na drugiej mapie. Wykresy pokazują wyniki, pamięć partnerów i udziały charakterów.</li>
+      <li>Żeby porównać dwa warianty, kliknij „Zapamiętaj ten przebieg” w panelu porównania, zmień ustawienia, kliknij Inicjalizuj i uruchom ponownie.</li>
+      <li>Pobierz pliki CSV razem z <code>config.json</code>. Wiele przebiegów naraz policzysz w zakładce Eksperymenty batch.</li>
+    </ol>
+    <h3>Na co zwrócić uwagę</h3>
+    <ul class="plain">
+      <li>Liczba gier na partnera mówi, jak często te same osoby spotykają się ponownie. Zależy od wielkości parku i liczby ludzi, więc parki porównuj przy tej samej liczbie osób na kilometr ścieżki.</li>
+      <li>W zamkniętej populacji udział spotkań z pamiętanym partnerem szybko dochodzi do prawie 100%, więc lepiej porównywać liczbę gier na partnera.</li>
+      <li>Wzór przestrzenny zależy od sposobu ruchu. Dla spacerowiczów liczy się położenie w sieci: centralne ścieżki mieszają obcych, a krawędzie i ślepe zaułki częściej łączą tych samych ludzi. Ruch do celów ten wzór osłabia.</li>
+      <li>Długość wizyty może odwrócić ten wzór: gdy wizyty są krótsze niż przejście przez park, przy wejściach na obrzeżu ciągle spotykają się nowe osoby.</li>
+      <li>Jeden przebieg to jedna losowa historia. Wnioski wyciągaj z kilku powtórzeń z różnymi seedami (zakładka Eksperymenty batch).</li>
+    </ul>
+    <h3>Co wypróbować</h3>
+    <p class="hint">Każdy przycisk wczytuje park z biblioteki, ustawia rdzeń zgodności (strategie klasyczne, ruch losowy po sieci, zasięg 30 m, prędkość 2 m na cykl), inicjalizuje model z seedem 1 i uruchamia go do 3000 cykli. Po pierwszym wariancie uruchom drugi: oba pojawią się na wykresie porównania w zakładce Symulacja.</p>
+    <div class="try-list" id="tryList" data-noi18n></div>
+    <h3>Co odwzorowuje ten port</h3>
+    <p>Plik <code>sipd.py</code> zawiera cały model z <code>models/SIPD.gaml</code>: sieć ścieżek, siatkę komórek z polem disorder, 9 charakterów, Q-learning per przeciwnik ze stanami RISKY/SAFE, pamięć społeczną i środowiskową, efekt rozbitej szyby, kotwicę charakteru, ograniczenie gier (height), limit Dunbara, typ gry, klasyczny start od C, metryki, eksporty CSV, eksperymenty batch i testy.</p>
+    <h3>Różnice względem GAMA</h3>
+    <ul class="plain">
+      <li>Inny generator liczb losowych: wyniki zgadzają się statystycznie, nie liczba w liczbę. W obrębie tej wersji ten sam seed daje te same wyniki.</li>
+      <li>GeoJSON w stopniach jest rzutowany lokalnie na metry (GAMA używa UTM); różnica w skali parku jest pomijalna.</li>
+      <li>Ruch po sieci idzie krawędzią do sąsiedniego wierzchołka; <code>wander</code> w sztucznym świecie przy krawędzi losuje nowy kierunek.</li>
+      <li>Bez pliku <code>drogi.geojson</code> używana jest syntetyczna sieć parkowa 540 × 540 m.</li>
+    </ul>
+    <h3>Uruchamianie poza przeglądarką</h3>
+    <p><code>python sipd.py --test</code>, <code>python sipd.py --experiment A_baseline --repeat 2 --end-cycle 2000 --geojson drogi.geojson</code>. Stronę lokalnie: <code>python -m http.server</code> w katalogu <code>web/</code>, potem <code>http://localhost:8000</code>.</p>
+    <h3>Jak cytować</h3>
+    <p>Do czasu publikacji artykułów cytuj oprogramowanie z repozytorium. Artykuły z wynikami modelu są w przygotowaniu; odnośniki do nich dodamy po publikacji.</p>
+    <pre class="cite" id="citeText" data-noi18n></pre>
+    <div class="controls"><button class="btn small" id="btnCite">Kopiuj</button><button class="btn small" id="btnBib">Kopiuj BibTeX</button></div>
+    <p class="hint" id="modelVer" data-noi18n></p>
+    <p class="hint" id="offlineNote" hidden data-noi18n></p>
+  </div>
+</section>
+</main>
+
+<script>
+"use strict";
+// paleta Okabe–Ito (rozróżnialna przy daltonizmie) + szary i wino dla 9 charakterów
+const COLORS = {
+  TFT: "#0072b2", QLEARN: "#882255", AQLEARN: "#f0e442", ALLC: "#009e73", ALLD: "#d55e00",
+  FTFT: "#56b4e9", TF2T: "#cc79a7", GRIM: "#7f7f7f", WSLS: "#e69f00",
+};
+const RESTART_KEYS = new Set(["real_env", "world_size", "grid_cols", "grid_rows", "nb_QLEARN", "nb_AQLEARN",
+  "nb_TFT", "nb_ALLC", "nb_ALLD", "nb_FTFT", "nb_TF2T", "nb_GRIM", "nb_WSLS", "game_type", "payoff_T",
+  "payoff_R", "payoff_P", "payoff_S", "movement_sensitivity", "env_influence_qlearn",
+  "social_sensitivity_aqlearn", "social_learning_boost_aqlearn", "base_character_qlearn",
+  "character_strength_qlearn", "synthetic_grid", "synthetic_spacing", "well_mixed",
+  "rest_on", "rest_zone_count", "rest_zone_placement", "rest_zone_file", "frail_share",
+  "bank_on", "bank_present_share", "movement_mode", "dest_file", "dest_count", "dest_placement", "entrance_file",
+  "entrance_dist", "bypass_on", "through_share"]);
+
+let py = null, DEFAULTS = {}, GUI = [], EXPS = {}, SRC = "";
+const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
+// kod startowy Pythona: ten sam na stronie i w obliczeniach w tle (bg.js)
+const SETUP_PY = `
+import sys, json
+sys.path.insert(0, ".")
+import sipd
+M = None
+B = None
+GEO = None
+_GEO_NAME = "siec"
+
+def _proc_geo(text, name, fix):
+    """Tekst sieci (GeoJSON lub odpowiedź Overpass) -> (tekst, info); poprawki sieci z PD (psm.py) dla danych w stopniach."""
+    obj = json.loads(text)
+    info = {}
+    if obj.get("elements") is not None or fix:
+        import psm
+        mark = obj.get(psm.PROCESSED_MARK)
+        geo_pts = obj.get("elements") is not None or psm.looks_geographic(
+            [p for _k, parts in psm.geojson_features(obj) for part in parts for p in part])
+        if mark:
+            info = {"processed": True}
+        elif geo_pts:
+            r, o, b = psm.load_inputs(text, None, name)
+            text = json.dumps(psm.processed_geojson(r, o, b, psm.LOAD_INFO["origin"], psm.LOAD_INFO), separators=(",", ":"))
+            info = {k: v for k, v in psm.LOAD_INFO.items() if k != "origin"}
+            info["fixed"] = True
+    net = sipd.PathNetwork.from_geojson(text)
+    info.update(nodes=len(net.vertices), edges=sum(len(v) for v in net.adj.values()) // 2)
+    return text, info
+
+def _geo_check(text, name):
+    # plik projektu (Wiele projektów): sprawdzenie i długość ścieżek, bez zmiany sieci zakładki Symulacja
+    text, info = _proc_geo(text, name, True)
+    net = sipd.PathNetwork.from_geojson(text)
+    length = 0.0
+    for v, nb in net.adj.items():
+        for u, pts in nb.items():
+            if v < u:
+                length += sum(((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5 for a, b in zip(pts, pts[1:]))
+    info["length_m"] = round(length)
+    return json.dumps(info)
+
+def _prep_geo(text, name, fix):
+    global GEO, _GEO_NAME
+    text, info = _proc_geo(text, name, fix)
+    GEO, _GEO_NAME = text, name
+    return json.dumps(info)
+
+def _new_model(params_json, seed):
+    global M
+    M = sipd.Model(sipd.Params(**json.loads(params_json)), seed=seed, geojson=GEO)
+    return json.dumps({"warnings": M.warnings, "network": json.loads(M.network_json())})
+def _zones_geojson():
+    return M.rest_zones_geojson() if M is not None else ""
+def _set(key, value_json):
+    if M is not None:
+        setattr(M.p, key, json.loads(value_json))
+def _step(n):
+    M.run(n)
+    return M.snapshot()
+def _csv(name):
+    src = {"PD.csv": M.game_log, "ablation_results.csv": M.ablation_rows,
+           "regression_fingerprint.csv": M.fingerprint_rows, "perf.csv": M.perf_rows,
+           "character_timeseries.csv": M.timeseries_rows}[name]
+    return sipd.to_csv(name, src)
+def _batch_csv(name, b=None):
+    b = b or B
+    src = {"ablation_results.csv": b.ablation_rows, "regression_fingerprint.csv": b.fingerprint_rows,
+           "compat_results.csv": b.compat_rows}[name]
+    return sipd.to_csv(name, src)
+
+# zadania liczone w tle (bg.js) albo, bez workera, na stronie; nie ruszają M, B ani GEO strony
+def _rep_metrics(m):
+    return {"gpp": m.mean_games_per_partner(), "enc_rem": 100 * m.enc_share_remembered,
+            "known": m.mean_known_partners(), "distinct": m.mean_distinct_partners_window(),
+            "share_d": 100 * m.nb_moves_D / max(1, m.nb_moves_C + m.nb_moves_D)}
+
+def _job_runs(runs_json, geos_json, cycles, chunk):
+    """Przebiegi bez animacji: runs = [{params, seed, geo}], geo = klucz w geos (surowy tekst sieci) albo null."""
+    runs, raw, geos = json.loads(runs_json), json.loads(geos_json), {}
+    for k, r in enumerate(runs):
+        g = r.get("geo")
+        if g is not None and g not in geos:
+            geos[g] = _proc_geo(raw[g], g, True)[0]
+        m = sipd.Model(sipd.Params(**r["params"]), seed=r["seed"], geojson=geos.get(g))
+        c = 0
+        while c < cycles:
+            n = min(chunk, cycles - c)
+            m.run(n)
+            c += n
+            yield json.dumps({"t": "cycle", "k": k, "cycle": c})
+        yield json.dumps({"t": "run", "k": k, "m": _rep_metrics(m)})
+
+_BATCH_FILES = ("ablation_results.csv", "regression_fingerprint.csv", "compat_results.csv")
+def _job_batch(name, repeat, end, seed, geo):
+    b = sipd.BatchRun(name, repeat=repeat, end_cycle=end, geojson=geo, seed=seed)
+    done, last = False, -1
+    while not done:
+        done = b.advance(3000)
+        pr = json.loads(b.progress())
+        ev = {"t": "prog", "pr": pr}
+        if pr["done"] != last or done:
+            last = pr["done"]
+            ev["csv"] = {n: _batch_csv(n, b) for n in _BATCH_FILES}
+        yield json.dumps(ev)
+# ---------- GAMA: pakiet (gama_export.py) i wyniki compat_results z GAMA ----------
+def _gama_build(params_json, seeds_json, meta_json, gaml_src, want_zip):
+    import gama_export as ge
+    p = json.loads(params_json)
+    read = lambda f: open(f, encoding="utf-8").read()
+    if want_zip:
+        z, rep, info = ge.package(sipd, p, GEO, gaml_src, read, json.loads(seeds_json), json.loads(meta_json))
+        with open("/tmp/sipd_gama.zip", "wb") as fh:
+            fh.write(z)
+    else:
+        _f, rep, info = ge.build(sipd, p, GEO, gaml_src, read)
+    return json.dumps({"report": rep, "info": info}, default=str)
+
+def _jsonable(v):
+    return None if isinstance(v, float) and (v != v or v in (float("inf"), float("-inf"))) else v
+
+def _gama_read(text):
+    import gama_export as ge
+    rows = ge.read_compat(text, sipd.CSV_HEADERS["compat_results.csv"])
+    return json.dumps([{k: _jsonable(v) for k, v in r.items()} for r in rows])
+
+def _job_compat(runs_json, geo):
+    """Przebiegi Pythona do porównania z GAMA: wiersz compat_results po end_cycle (jak w pakiecie: bez dziennika gier)."""
+    head = sipd.CSV_HEADERS["compat_results.csv"]
+    for k, r in enumerate(json.loads(runs_json)):
+        p = dict(r["params"], compat_export=True, log_games=False)
+        m = sipd.Model(sipd.Params(**p), seed=r["seed"], geojson=geo)
+        end, c = int(p["end_cycle"]) + 1, 0
+        while c < end:
+            n = min(2000, end - c)
+            m.run(n)
+            c += n
+            yield json.dumps({"t": "cycle", "k": k, "cycle": c})
+        row = {h: _jsonable(v) for h, v in zip(head, m.compat_rows[-1])} if m.compat_rows else {}
+        yield json.dumps({"t": "run", "k": k, "row": row}, default=str)
+def _meta():
+    exps = {k: {"repeat": v["repeat"], "until": v["until"], "seed": v.get("seed"),
+                "among": v.get("among", {}), "params": v["params"]} for k, v in sipd.BATCH_EXPERIMENTS.items()}
+    return json.dumps({"defaults": sipd.DEFAULTS, "gui": sipd.GUI_PARAMETERS, "exps": exps,
+                       "game_types": sipd.GAME_TYPES, "characters": sipd.CHARACTERS})
+`;
+// T: powtórzenia, batch i zestawienie parków liczą się w tle, więc strona nie przestaje reagować
+const BG = UX.background({
+  pyodide: PYODIDE, setup: SETUP_PY, mainPy: () => py,
+  files: async () => {
+    const f = { "sipd.py": SRC };
+    try { const r = await fetch("psm.py", { cache: "no-cache" }); if (r.ok) f["psm.py"] = await r.text(); } catch (e) { /* bez poprawek sieci */ }
+    return f;
+  },
+});
+const BG_START = ["Uruchamianie obliczeń w tle (za pierwszym razem kilka sekund)…", "Starting background computation (a few seconds the first time)…"];
+let running = false, snap = null, net = null, hasModel = false;
+let chartScore = null, chartDunbar = null, chartShares = null;
+let batchStop = false;
+
+const $ = (id) => document.getElementById(id);
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+I18N.init(I18N_EN);
+
+function showMsg(text, kind = "") {
+  const box = $("messages");
+  const div = document.createElement("div");
+  div.className = "msg " + kind;
+  div.textContent = text;
+  box.replaceChildren(div);
+}
+
+// ---------- ładowanie Pyodide + sipd.py ----------
+async function boot() {
+  try {
+    $("loadMsg").textContent = L("Pobieranie interpretera Pythona…", "Downloading the Python interpreter…");
+    py = await loadPyodide();
+  } catch (e) {
+    UX.loadFailed(e);
+    return;
+  }
+  let src = null;
+  try {
+    const r = await fetch("sipd.py", { cache: "no-cache" });
+    if (r.ok) src = await r.text();
+  } catch (e) { /* file:// – wybór ręczny poniżej */ }
+  if (!src) {
+    $("loadPick").hidden = false;
+    $("loadBar").hidden = true;
+    src = await new Promise((resolve) => {
+      $("pySrcFile").addEventListener("change", async (ev) => resolve(await ev.target.files[0].text()), { once: true });
+    });
+  }
+  py.FS.writeFile("sipd.py", src);
+  MODEL_HASH = await UX.hashText(src);
+  renderVersion();
+  py.runPython(SETUP_PY);
+  SRC = src;
+  const meta = JSON.parse(py.runPython("_meta()"));
+  DEFAULTS = meta.defaults; GUI = meta.gui; EXPS = meta.exps;
+  buildForm(meta);
+  buildBatch();
+  buildLegend(meta.characters);
+  loadDemoPreset();
+  UX.basicAdvanced($("paramForm"), BASIC_KEYS);
+  UX.sliders(SLIDERS);
+  sortSelects();
+  initSettings();
+  $("loading").hidden = true;
+  initModel();
+  // R: link do eksperymentu „Co wypróbować” (?try=…) uruchamia go od razu, bez samouczka
+  const tl = UX.tryFromURL(TRY);
+  if (tl && tl.reps) runReps(tl.it);
+  else if (tl) runTry(tl.it, tl.v);
+  else startTour(false);
+}
+
+// ---------- formularz parametrów ----------
+function inputFor(key) {
+  const v = DEFAULTS[key];
+  let el;
+  if (key === "game_type") {
+    el = document.createElement("select");
+    ["PD", "weak_PD", "snowdrift"].forEach((g) => el.add(new Option(g, g)));
+  } else if (key === "rest_zone_placement") {
+    el = document.createElement("select");
+    ["dispersed", "central", "peripheral", "random"].forEach((g) => el.add(new Option(g, g)));
+  } else if (key === "base_character_qlearn") {
+    el = document.createElement("select");
+    ["TFT", "ALLC", "ALLD", "FTFT", "TF2T", "GRIM", "WSLS"].forEach((g) => el.add(new Option(g, g)));
+  } else if (Array.isArray(v)) {
+    el = document.createElement("input"); el.type = "text"; el.dataset.list = "1";
+  } else if (typeof v === "boolean") {
+    el = document.createElement("input"); el.type = "checkbox";
+  } else if (typeof v === "number") {
+    el = document.createElement("input"); el.type = "number";
+    el.dataset.int = (Number.isInteger(v) && !key.startsWith("payoff") && !/sensitivity|influence|boost|decay|bump|strength|rate|threshold|target|recovery|fatigue|share/.test(key)) ? "1" : "";
+    el.step = el.dataset.int ? "1" : "any";
+  } else {
+    el = document.createElement("input"); el.type = "text";
+  }
+  el.id = "p_" + key;
+  el.dataset.key = key;
+  setInput(el, v);
+  el.addEventListener("change", () => onParamChange(key));
+  return el;
+}
+function setInput(el, v) {
+  if (el.type === "checkbox") el.checked = !!v;
+  else el.value = Array.isArray(v) ? v.join(", ") : v;
+}
+function readInput(key) {
+  const el = $("p_" + key), def = DEFAULTS[key];
+  if (el.type === "checkbox") return el.checked;
+  if (Array.isArray(def)) return el.value.split(",").map((x) => x.trim()).filter(Boolean);
+  if (typeof def === "number") {
+    const n = el.dataset.int ? parseInt(el.value, 10) : parseFloat(el.value);
+    return Number.isFinite(n) ? n : def;
+  }
+  return el.value;
+}
+function readParams() {
+  const p = {};
+  Object.keys(DEFAULTS).forEach((k) => { p[k] = readInput(k); });
+  return p;
+}
+function buildForm() {
+  const form = $("paramForm");
+  const shown = new Set();
+  const cats = GUI.map(([name, items]) => [name, items]);
+  const rest = Object.keys(DEFAULTS).filter((k) => !GUI.some(([, it]) => it.some(([kk]) => kk === k)));
+  cats.push(["Pozostałe (poza GUI w GAMA)", rest.map((k) => [k, k])]);
+  cats.forEach(([name, items], i) => {
+    const d = document.createElement("details");
+    d.className = "cat"; d.open = i < 2;
+    const s = document.createElement("summary"); s.dataset.pl = name; s.textContent = L(name, I18N_CAT_EN[name] || name); d.append(s);
+    const f = document.createElement("div"); f.className = "fields";
+    items.forEach(([key, label]) => {
+      if (shown.has(key)) return; shown.add(key);
+      const row = document.createElement("div");
+      row.className = "field" + (RESTART_KEYS.has(key) ? " restart" : "");
+      const lab = document.createElement("label"); lab.htmlFor = "p_" + key;
+      lab.dataset.pl = label; lab.dataset.key = key; lab.textContent = L(label, I18N_PARAM_EN[key] || label);
+      row.append(lab, inputFor(key));
+      if (PARAM_HELP[key]) UX.paramHelp(lab, () => paramHelpText(key));
+      f.append(row);
+    });
+    d.append(f); form.append(d);
+  });
+  const sel = $("preset");
+  Object.keys(EXPS).forEach((k) => sel.add(new Option(k, k)));
+  sel.addEventListener("change", () => { if (sel.value) applyPreset(sel.value); renderScenarioTitles(); });
+}
+function paramHelpText(key) {
+  const h = PARAM_HELP[key];
+  return L(h[0], h[1]) + L(" Domyślnie w modelu: ", " Model default: ") + UX.fmtValue(DEFAULTS[key]) + "." +
+    (RESTART_KEYS.has(key) ? L(" Działa po kliknięciu Inicjalizuj (↻).", " Takes effect after clicking Initialise (↻).") : "");
+}
+// opis scenariusza: co sprawdza + pełny rozmiar (powtórzenia × kombinacje, cykle)
+function scenarioText(name) {
+  const e = EXPS[name], h = SCENARIO_HELP[name];
+  if (!e) return "";
+  const combos = Object.values(e.among || {}).reduce((a, v) => a * v.length, 1);
+  const cycles = e.until === "end_cycle" ? (e.params.end_cycle || DEFAULTS.end_cycle) : (e.params[e.until] || DEFAULTS[e.until]);
+  const n = e.repeat * combos;
+  return (h ? L(h[0], h[1]) + " " : "") +
+    L(`Pełny eksperyment: ${n} przebiegów po ${cycles.toLocaleString("pl-PL")} cykli.`, `Full experiment: ${n} runs of ${cycles.toLocaleString("en-GB")} cycles.`);
+}
+function renderScenarioTitles() {
+  for (const sel of [$("preset"), $("bExp")]) for (const o of sel.options) if (o.value) o.title = scenarioText(o.value);
+  $("presetDesc").textContent = $("preset").value ? scenarioText($("preset").value) : "";
+}
+function applyPreset(name) {
+  const e = EXPS[name];
+  Object.keys(DEFAULTS).forEach((k) => setInput($("p_" + k), DEFAULTS[k]));
+  Object.entries(e.params).forEach(([k, v]) => setInput($("p_" + k), v));
+  Object.entries(e.among || {}).forEach(([k, vals]) => setInput($("p_" + k), vals[0]));
+  setInput($("p_log_games"), true);
+  if (e.until === "end_cycle") setInput($("p_end_cycle"), DEFAULTS.end_cycle);
+  UX.refresh();
+  if (SET) SET.save();
+  showMsg(L("Wczytano ustawienia ", "Loaded the settings of ") + name + L(". Kliknij Inicjalizuj.", ". Click Initialise."), "warn");
+}
+function loadDemoPreset() {
+  // stan startowy strony: mieszanka wszystkich charakterów, żeby od razu było co oglądać
+  const demo = { nb_QLEARN: 4, nb_AQLEARN: 4, nb_TFT: 3, nb_ALLC: 2, nb_ALLD: 2, nb_FTFT: 2, nb_TF2T: 2,
+    nb_GRIM: 2, nb_WSLS: 3, vision_radius: 30, social_sensitivity_aqlearn: 1.5,
+    social_learning_boost_aqlearn: 2.0, env_influence_qlearn: 0.5, log_games: true };
+  Object.entries(demo).forEach(([k, v]) => setInput($("p_" + k), v));
+}
+function onParamChange(key) {
+  if (!hasModel) return;
+  if (RESTART_KEYS.has(key)) {
+    showMsg(L("Zmiana „", "The change to “") + key + L("” zadziała po kliknięciu Inicjalizuj.", "” takes effect after clicking Initialise."), "warn");
+    return;
+  }
+  py.globals.get("_set")(key, JSON.stringify(readInput(key)));
+  liveChanged = true;
+  if (snap) redraw();
+}
+
+// ---------- model ----------
+function initModel() {
+  stop();
+  stopAt = null;
+  const seedTxt = $("seed").value.trim();
+  const seed = seedTxt === "" ? null : parseInt(seedTxt, 10);
+  try {
+    const res = JSON.parse(py.globals.get("_new_model")(JSON.stringify(readParams()), seed));
+    net = res.network;
+    hasModel = true;
+    UX.ready();
+    netKind = String(net.source).split("/")[0] === "geojson" ? "geojson" : (readInput("real_env") ? "synthetic" : "artificial");
+    renderNet();
+    if (res.warnings.length) showMsg(res.warnings.join(" "), "warn"); else $("messages").replaceChildren();
+  } catch (e) {
+    hasModel = false;
+    showMsg(pyError(e), "error");
+    ["btnRun", "btnStep"].forEach((id) => { $(id).disabled = true; });
+    simDownloads().forEach((b) => { b.disabled = true; });
+    return;
+  }
+  ["btnRun", "btnStep"].forEach((id) => { $(id).disabled = false; });
+  simDownloads().forEach((b) => { b.disabled = false; });
+  runNo += 1;
+  lastConfig = simConfig();
+  liveChanged = false;
+  CMP.start(tryLabel || [`Przebieg ${runNo}`, `Run ${runNo}`], Object.assign({ network: netLabel(), seed: seedTxt || "–" }, readParams()));
+  tryLabel = null;
+  if (readInput("rest_on")) $("btnSaveZones").disabled = false;
+  resetCharts();
+  snap = JSON.parse(py.runPython("M.snapshot()"));
+  redraw();
+  updateCharts(true);
+}
+function pyError(e) {
+  const m = String(e.message || e);
+  const line = m.trim().split("\n").filter(Boolean).pop();
+  return line || m;
+}
+function stepOnce(n) {
+  try {
+    snap = JSON.parse(py.globals.get("_step")(n));
+  } catch (e) {
+    stop(); showMsg(pyError(e), "error"); return false;
+  }
+  return true;
+}
+let lastChartCycle = -1;
+function loop() {
+  if (!running) return;
+  let n = Math.max(1, parseInt($("speed").value, 10) || 1);
+  if (stopAt) n = Math.min(n, Math.max(1, stopAt - snap.cycle));
+  if (stepOnce(n)) {
+    redraw();
+    if (snap.cycle - lastChartCycle >= 10 || (stopAt && snap.cycle >= stopAt)) updateCharts();
+    if (stopAt && snap.cycle >= stopAt) { stop(); showMsg(L("Koniec eksperymentu (cykl ", "End of the experiment (cycle ") + snap.cycle + ").", ""); return; }
+    requestAnimationFrame(loop);
+  }
+}
+function start() { if (!hasModel) return; running = true; runLabel(); requestAnimationFrame(loop); }
+function stop() { running = false; runLabel(); }
+
+// ---------- rysowanie ----------
+function fit(canvas) {
+  const w = net.w || 1, h = net.h || 1;
+  const pad = 12, s = Math.min((canvas.width - 2 * pad) / w, (canvas.height - 2 * pad) / h);
+  const ox = (canvas.width - s * w) / 2, oy = (canvas.height - s * h) / 2;
+  return { s, X: (x) => ox + x * s, Y: (y) => oy + y * s };
+}
+function mix(rgbA, rgbB, t) { return rgbA.map((a, i) => Math.round(a + (rgbB[i] - a) * t)); }
+function hexRgb(h) { const n = parseInt(h.replace("#", ""), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+function drawMap(canvas, mode) {
+  const ctx = canvas.getContext("2d");
+  const { s, X, Y } = fit(canvas);
+  const neutral = css("--cell-neutral").split(",").map(Number);
+  const good = hexRgb(css("--good")), bad = hexRgb(css("--bad")), accent = hexRgb(css("--accent"));
+  ctx.fillStyle = css("--ground"); ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "rgb(" + neutral + ")"; ctx.fillRect(X(0), Y(0), net.w * s, net.h * s);
+  const cw = net.w / snap.cols, ch = net.h / snap.rows;
+  const cells = mode === "personal" ? snap.personal : (mode === "disorder" ? snap.disorder
+    : (mode === "encounters" ? snap.encounters : snap.summary));
+  for (const [idx, v] of Object.entries(cells)) {
+    const i = +idx, c = i % snap.cols, r = Math.floor(i / snap.cols);
+    let col;
+    if (mode === "disorder") col = mix(neutral, accent, Math.min(1, v));
+    else if (mode === "encounters") col = mix(neutral, good, Math.min(1, v));
+    else col = v >= 0 ? mix(neutral, good, Math.min(1, v)) : mix(neutral, bad, Math.min(1, -v));
+    ctx.fillStyle = "rgb(" + col + ")";
+    ctx.fillRect(X(c * cw), Y(r * ch), cw * s + 0.5, ch * s + 0.5);
+  }
+  // park_boundary (transparency 0.3) + path_segment
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  for (const [color, width, alpha] of [[css("--park"), 6, 0.3], [css("--path"), 2, 1]]) {
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    for (const ln of net.lines) {
+      ln.forEach(([x, y], k) => (k ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y))));
+    }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  if (!net.lines.length) { ctx.strokeStyle = css("--line"); ctx.strokeRect(X(0), Y(0), net.w * s, net.h * s); }
+  // linie relacji społecznych (top 3 powyżej progu)
+  for (const p of snap.players) {
+    if (p.in_park === false) continue;
+    if (mode === "personal" && p.i !== snap.sel) continue;
+    for (const [x, y, v] of p.links) {
+      ctx.strokeStyle = v > 0 ? "rgba(0," + Math.round(200 * Math.min(1, v)) + ",60,0.85)"
+                              : "rgba(" + Math.round(230 * Math.min(1, -v)) + ",30,30,0.85)";
+      ctx.lineWidth = 1 + 3 * Math.abs(v);
+      ctx.beginPath(); ctx.moveTo(X(p.x), Y(p.y)); ctx.lineTo(X(x), Y(y)); ctx.stroke();
+    }
+  }
+  // Moduł 4: strefy odpoczynku (kwadraty)
+  for (const [x, y] of snap.rest_zones || []) {
+    ctx.fillStyle = css("--accent"); ctx.globalAlpha = 0.35;
+    ctx.fillRect(X(x) - 9, Y(y) - 9, 18, 18); ctx.globalAlpha = 1;
+    ctx.strokeStyle = css("--accent"); ctx.lineWidth = 2; ctx.strokeRect(X(x) - 9, Y(y) - 9, 18, 18);
+  }
+  // agenci: promień rośnie z normalized_visual_height (odpowiednik wysokości stożka)
+  for (const p of snap.players) {
+    if (p.in_park === false) continue;   // Moduł 5: odwiedzający w banku nie są w parku
+    const r = 3.5 + p.h * 0.6;
+    ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), r, 0, 2 * Math.PI);
+    ctx.fillStyle = COLORS[p.ch] || "#888"; ctx.fill();
+    ctx.lineWidth = p.i === snap.sel ? 3 : (p.rest ? 2 : 1);
+    ctx.strokeStyle = p.i === snap.sel ? css("--focus") : (p.rest ? css("--accent") : css("--panel"));
+    ctx.stroke();
+  }
+}
+function redraw() {
+  if (!snap) return;
+  drawMap($("mapMain"), $("layer").value);
+  const lay = $("layer").value, nc = "rgb(" + css("--cell-neutral") + ")";
+  UX.scaleBar($("mapScale"), lay === "disorder" ? { title: ["Kolor komórki: disorder", "Cell colour: disorder"], stops: [nc, css("--accent")], min: 0, max: 1, plus: true }
+    : lay === "encounters" ? { title: ["Kolor komórki: udział spotkań powtórnych", "Cell colour: share of repeat encounters"], stops: [nc, css("--good")], min: 0, max: 1 }
+    : { title: ["Kolor komórki: średni feedback (ujemny – zły, dodatni – dobry)", "Cell colour: mean feedback (negative – bad, positive – good)"], stops: [css("--bad"), nc, css("--good")], min: -1, max: 1 });
+  drawMap($("mapMem"), "personal");
+  $("memTitle").textContent = "agent_memory – agent #" + snap.sel + (snap.sel_ch ? " (" + snap.sel_ch + ")" : "");
+  $("stCycle").textContent = snap.cycle; $("stGames").textContent = snap.nb_game;
+  renderStats();
+}
+function renderStats() {
+  if (!snap) return;
+  const tot = snap.moves_C + snap.moves_D;
+  const stats = [
+    [L("agentów", "agents"), snap.players.length],
+    [L("gier", "games"), snap.nb_game],
+    [L("udział D", "share of D"), tot ? (100 * snap.moves_D / tot).toFixed(1) + "%" : "–"],
+    [L("gier z wyzyskiem", "games with exploitation"), (100 * snap.exploit).toFixed(1) + "%"],
+    [L("zmian charakteru", "character changes"), snap.changes],
+    [L("spotkań z pamiętanym", "encounters with a remembered partner"), (100 * snap.enc_rem).toFixed(1) + "%"],
+    [L("znanych partnerów", "known partners"), snap.known.toFixed(2)],
+    [L("różnych w oknie", "distinct in window"), snap.distinct.toFixed(2)],
+    [L("zapomnień/cykl", "forgettings/cycle"), snap.forgets],
+    [L("gier na partnera", "games per partner"), gamesPerPartner().toFixed(2)],
+  ];
+  $("stats").replaceChildren(...stats.map(([k, v]) => {
+    const d = document.createElement("div"); d.className = "stat";
+    d.innerHTML = "<dt></dt><dd></dd>"; d.children[0].textContent = k; d.children[1].textContent = v; return d;
+  }));
+}
+function buildLegend(chars) {
+  $("legend").replaceChildren(...chars.map((c) => {
+    const s = document.createElement("span"); s.style.setProperty("--c", COLORS[c]); s.textContent = c; return s;
+  }));
+}
+function pickAgent(ev) {
+  if (!snap || !snap.players.length) return;
+  const cv = ev.currentTarget, rect = cv.getBoundingClientRect();
+  const mx = (ev.clientX - rect.left) * cv.width / rect.width, my = (ev.clientY - rect.top) * cv.height / rect.height;
+  const { X, Y } = fit(cv);
+  let best = null, bd = Infinity;
+  for (const p of snap.players) {
+    if (p.in_park === false) continue;
+    const d = Math.hypot(X(p.x) - mx, Y(p.y) - my);
+    if (d < bd) { bd = d; best = p; }
+  }
+  if (best && bd < 30) {
+    $("p_selected_index").value = best.i;
+    onParamChange("selected_index");
+    snap = JSON.parse(py.runPython("M.snapshot()"));
+    redraw();
+  }
+}
+
+// ---------- wykresy ----------
+function chartOpts(legend) {
+  const ink = css("--muted"), grid = css("--line");
+  return {
+    animation: false, responsive: true, maintainAspectRatio: false, parsing: false, normalized: true,
+    plugins: { legend: { display: legend, labels: { color: ink, boxWidth: 10, font: { size: 11 } } } },
+    scales: { x: { type: "linear", ticks: { color: ink }, grid: { color: grid }, title: { display: true, text: L("cykl", "cycle"), color: ink } },
+              y: { ticks: { color: ink }, grid: { color: grid } } },
+    elements: { point: { radius: 0 }, line: { borderWidth: 1.5 } },
+  };
+}
+function resetCharts() {
+  lastChartCycle = -1;
+  if (chartScore) chartScore.destroy();
+  if (chartDunbar) chartDunbar.destroy();
+  if (chartShares) chartShares.destroy();
+  if (typeof Chart === "undefined") return;
+  chartScore = new Chart($("chartScore"), { type: "line", data: { datasets: [] }, options: chartOpts(false) });
+  chartDunbar = new Chart($("chartDunbar"), { type: "line", data: { datasets: [
+    { label: DUNBAR_LABELS[0](), data: [], borderColor: css("--park") },
+    { label: DUNBAR_LABELS[1](), data: [], borderColor: css("--accent") },
+    { label: DUNBAR_LABELS[2](), data: [], borderColor: css("--bad") },
+  ] }, options: chartOpts(true) });
+  chartShares = new Chart($("chartShares"), { type: "line", data: { datasets: Object.keys(COLORS).map((c) => (
+    { label: c, data: [], borderColor: COLORS[c] })) }, options: chartOpts(true) });
+}
+function updateCharts(first = false) {
+  if (!chartScore || !snap) return;
+  lastChartCycle = snap.cycle;
+  const ds = chartScore.data.datasets;
+  if (first || ds.length !== snap.players.length) {
+    chartScore.data.datasets = snap.players.map((p) => ({ label: p.name + " " + p.ch, data: [], borderColor: COLORS[p.ch] }));
+    chartScore.options.plugins.legend.display = snap.players.length <= 12;
+  }
+  snap.players.forEach((p, i) => chartScore.data.datasets[i].data.push({ x: snap.cycle, y: p.fc }));
+  const d = chartDunbar.data.datasets;
+  d[0].data.push({ x: snap.cycle, y: snap.known });
+  d[1].data.push({ x: snap.cycle, y: snap.distinct });
+  d[2].data.push({ x: snap.cycle, y: snap.forgets });
+  chartShares.data.datasets.forEach((ds) => ds.data.push({ x: snap.cycle, y: snap.shares[ds.label] || 0 }));
+  const tot = snap.moves_C + snap.moves_D;
+  CMP.record(snap.cycle, { gpp: gamesPerPartner(), enc_rem: 100 * snap.enc_rem, known: snap.known, distinct: snap.distinct,
+    share_d: tot ? 100 * snap.moves_D / tot : 0 });
+  chartScore.update("none"); chartDunbar.update("none"); chartShares.update("none");
+}
+
+// ---------- pobieranie CSV ----------
+function download(name, text, mime = "text/csv") {
+  const url = URL.createObjectURL(new Blob([text], { type: mime + ";charset=utf-8" }));
+  const a = document.createElement("a"); a.href = url; a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function buildSimDownloads() {
+  const box = $("simDownloads");
+  ["PD.csv", "ablation_results.csv", "regression_fingerprint.csv", "perf.csv", "character_timeseries.csv"].forEach((n) => {
+    const b = document.createElement("button"); b.className = "btn"; b.textContent = n; b.disabled = true;
+    b.addEventListener("click", () => { if (hasModel) download(n, py.globals.get("_csv")(n)); });
+    box.append(b);
+  });
+  const c = document.createElement("button"); c.className = "btn"; c.textContent = "config.json"; c.disabled = true;
+  c.addEventListener("click", () => { if (lastConfig) UX.downloadJSON("config.json", Object.assign({}, lastConfig,
+    { cycle_at_download: snap ? snap.cycle : 0, params_changed_during_run: liveChanged })); });
+  box.append(c);
+  // wydruk: wyniki z zakładki Symulacja i ustawienia przebiegu
+  const pr = document.createElement("button"); pr.className = "btn"; pr.disabled = true;
+  const prLabel = () => { pr.textContent = L("Drukuj / PDF", "Print / PDF"); };
+  prLabel(); I18N.onChange(prLabel);
+  box.append(pr);
+  UX.printButton(pr, document.querySelector('section[data-panel="sim"] > .results'), () => {
+    const cfg = lastConfig || simConfig();
+    return {
+      title: L("SIPD – podsumowanie przebiegu", "SIPD – run summary"),
+      note: L("Model badawczy: sprawdza spójność założeń teorii kooperacji, nie przewiduje zachowań ludzi ani nie ocenia projektu parku. Wynik jest względny.",
+        "A research model: it checks the consistency of assumptions of cooperation theory; it does not predict people's behaviour or assess the park design. The result is relative."),
+      rows: [[L("sieć", "network"), String(cfg.network)], ["seed", cfg.seed || L("losowy", "random")], [L("cykl", "cycle"), String(snap ? snap.cycle : 0)],
+        [L("wersja modelu", "model version"), cfg.model_version || "–"], [L("zmiany w trakcie", "changed during run"), liveChanged ? L("tak", "yes") : L("nie", "no")],
+        ...Object.entries(cfg.params).map(([k, v]) => [k, UX.fmtValue(v)])],
+    };
+  });
+}
+
+// ---------- batch ----------
+function buildBatch() {
+  const sel = $("bExp");
+  Object.keys(EXPS).forEach((k) => sel.add(new Option(k, k)));
+  const describe = () => {
+    const e = EXPS[sel.value];
+    renderSpec();
+    $("bEnd").value = e.until === "regression_cycle" ? (e.params.regression_cycle || 2000) : 2000;
+  };
+  sel.addEventListener("change", describe); describe();
+  $("bRun").addEventListener("click", runBatch);
+  $("bStop").addEventListener("click", () => { batchStop = true; BG.stop(); });
+}
+let batchFiles = null;   // ostatnie pliki CSV batcha (po każdym ukończonym przebiegu)
+async function runBatch() {
+  const name = $("bExp").value;
+  const repeat = parseInt($("bRepeat").value, 10) || 1;
+  const end = parseInt($("bEnd").value, 10) || 1;
+  const seedTxt = $("bSeed").value.trim();
+  batchConfig = { model: "SIPD", model_file: "sipd.py", model_version: MODEL_HASH, app: location.origin + location.pathname,
+    saved: new Date().toISOString(), batch: { experiment: name, spec: EXPS[name], repeat, end_cycle: end, seed: seedTxt || null },
+    network: netLabel() };
+  batchStop = false; batchFiles = null;
+  $("bRun").disabled = true; $("bStop").disabled = false;
+  $("bTable").replaceChildren(); $("bSummary").replaceChildren(); $("bDownloads").replaceChildren(); $("bBox").hidden = true; $("bHeatBox").hidden = true;
+  $("bProg").removeAttribute("value");
+  $("bProgTxt").textContent = L(...BG_START);
+  const t0 = performance.now();
+  let res = { stopped: false };
+  try {
+    res = await BG.run("_job_batch(_J_name, _J_rep, _J_end, _J_seed, _J_geo)",
+      { _J_name: name, _J_rep: repeat, _J_end: end, _J_seed: seedTxt === "" ? null : parseInt(seedTxt, 10), _J_geo: py.globals.get("GEO") || null },
+      (ev) => {
+        const pr = ev.pr;
+        $("bProg").max = pr.total; $("bProg").value = pr.done + (pr.limit ? pr.cycle / (pr.limit + 1) : 0);
+        $("bProgTxt").textContent = L("przebieg ", "run ") + Math.min(pr.done + 1, pr.total) + " / " + pr.total +
+          L(" · cykl ", " · cycle ") + pr.cycle + " / " + pr.limit + " · " + ((performance.now() - t0) / 1000).toFixed(1) + " s";
+        if (ev.csv) { batchFiles = ev.csv; showBatchResults(); }
+      });
+  } catch (e) { $("bProgTxt").textContent = pyError(e); }
+  $("bRun").disabled = false; $("bStop").disabled = true;
+  if (res.stopped) $("bProgTxt").textContent += L(" · zatrzymano", " · stopped");
+  showBatchResults();
+}
+function table(headers, rows, numericFrom = 1) {
+  const t = document.createElement("table");
+  const tr = document.createElement("tr");
+  headers.forEach((h, i) => { const th = document.createElement("th"); th.textContent = h; if (i >= numericFrom) th.className = "num"; tr.append(th); });
+  const thead = document.createElement("thead"); thead.append(tr); t.append(thead);
+  const tb = document.createElement("tbody");
+  rows.forEach((r) => {
+    const row = document.createElement("tr");
+    r.forEach((v, i) => {
+      const td = document.createElement("td");
+      td.textContent = typeof v === "number" ? (Number.isInteger(v) ? v : v.toFixed(3)) : v;
+      if (i >= numericFrom) td.className = "num mono";
+      row.append(td);
+    });
+    tb.append(row);
+  });
+  t.append(tb); return t;
+}
+function parseCsv(text) {
+  const lines = text.trim().split(/\r?\n/);
+  const head = lines[0].split(",");
+  const rows = lines.slice(1).map((l) => l.split(",").map((v) => (v !== "" && !isNaN(v) ? +v : v)));
+  return { head, rows };
+}
+function showBatchResults() {
+  if (!batchFiles) return;
+  const abl = parseCsv(batchFiles["ablation_results.csv"]);
+  const fp = parseCsv(batchFiles["regression_fingerprint.csv"]);
+  const cr = parseCsv(batchFiles["compat_results.csv"]);
+  const use = cr.rows.length ? ["compat_results.csv", cr]
+    : (abl.rows.length ? ["ablation_results.csv", abl] : (fp.rows.length ? ["regression_fingerprint.csv", fp] : null));
+  if (!use) return;
+  const [fname, data] = use;
+  if (fname === "ablation_results.csv") {
+    const cols = data.head.slice(1);
+    const mean = cols.map((_, j) => data.rows.reduce((s, r) => s + r[j + 1], 0) / data.rows.length);
+    const sd = cols.map((_, j) => Math.sqrt(data.rows.reduce((s, r) => s + (r[j + 1] - mean[j]) ** 2, 0) / Math.max(1, data.rows.length - 1)));
+    const h = document.createElement("h3");
+    h.textContent = L("Średnia ± odchylenie (", "Mean ± SD (") + data.rows.length + L(" przebiegów)", " runs)");
+    $("bSummary").replaceChildren(h, table(["", ...cols], [[L("średnia", "mean"), ...mean], [L("odch. std.", "SD"), ...sd]]));
+  }
+  $("bTable").replaceChildren(table(data.head, data.rows));
+  boxState = { data, among: Object.keys((EXPS[$("bExp").value] || {}).among || {}) };
+  renderBox();
+  const b = document.createElement("button"); b.className = "btn"; b.textContent = L("Pobierz ", "Download ") + fname;
+  b.addEventListener("click", () => download(fname, batchFiles[fname]));
+  const c = document.createElement("button"); c.className = "btn"; c.textContent = "config.json";
+  c.addEventListener("click", () => UX.downloadJSON("config.json", batchConfig));
+  $("bDownloads").replaceChildren(b, c);
+}
+
+// O: wykres pudełkowy wyniku w wariantach (grupy = kombinacje parametrów „among”, inaczej variant_name)
+let boxState = null;
+function renderBox() {
+  const box = $("bBox");
+  $("bHeatBox").hidden = true;
+  if (!boxState || !boxState.data.rows.length) { box.hidden = true; return; }
+  const { head, rows } = boxState.data;
+  const num = head.filter((h, j) => rows.some((r) => typeof r[j] === "number") && !["seed", "run"].includes(h));
+  if (!num.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const sel = $("bBoxMetric");
+  if ([...sel.options].map((o) => o.value).join() !== num.join()) {
+    const old = sel.value;
+    sel.replaceChildren(...num.map((h) => new Option(h, h)));
+    sel.value = num.includes(old) ? old : (num.includes("share_ALLD") ? "share_ALLD" : num[num.length > 1 ? 1 : 0]);
+  }
+  let keys = boxState.among.filter((k) => head.includes(k));
+  if (!keys.length && head.includes("variant_name")) keys = ["variant_name"];
+  const vary = keys.filter((k) => new Set(rows.map((r) => r[head.indexOf(k)])).size > 1);
+  const j = head.indexOf(sel.value), groups = new Map();
+  rows.forEach((r) => {
+    const g = vary.map((k) => k + "=" + r[head.indexOf(k)]).join(", ") || L("wszystkie przebiegi", "all runs");
+    if (!groups.has(g)) groups.set(g, []);
+    if (typeof r[j] === "number") groups.get(g).push(r[j]);
+  });
+  const bg = [...groups].map(([label, values]) => ({ label, values }));
+  UX.boxPlot($("bBoxCanvas"), bg, sel.value);
+  UX.stabilityTable($("bStab"), bg, sel.value);
+  // S: dwa zmieniane parametry -> mapa ciepła średniej
+  $("bHeatBox").hidden = vary.length !== 2;
+  if (vary.length === 2) {
+    const [kx, ky] = vary, ix = head.indexOf(kx), iy = head.indexOf(ky);
+    UX.heatFrom($("bHeat"), rows.map((r) => ({ x: r[ix], y: r[iy], v: r[j] })), kx, ky, L("średnia: ", "mean: ") + sel.value);
+  }
+}
+
+// ---------- testy ----------
+function runTests() {
+  const res = JSON.parse(py.runPython("sipd.run_self_tests_json()"));
+  const ok = res.filter((r) => r.ok).length;
+  $("tSummary").textContent = ok + " / " + res.length + L(" testów przeszło", " tests passed");
+  const t = table(["test", L("wynik", "result"), L("szczegóły", "details")], []);
+  const tb = t.querySelector("tbody");
+  res.forEach((r) => {
+    const tr = document.createElement("tr");
+    const a = document.createElement("td"); a.className = "mono"; a.textContent = r.name;
+    const b = document.createElement("td"); b.className = r.ok ? "ok" : "fail"; b.textContent = r.ok ? "OK" : L("BŁĄD", "FAIL");
+    const c = document.createElement("td"); c.textContent = r.msg;
+    tr.append(a, b, c); tb.append(tr);
+  });
+  $("tTable").replaceChildren(t);
+}
+
+// ---------- zdarzenia ----------
+document.querySelectorAll("nav.tabs button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("nav.tabs button").forEach((x) => x.setAttribute("aria-selected", x === b ? "true" : "false"));
+  document.querySelectorAll("[data-panel]").forEach((p) => { p.hidden = p.dataset.panel !== b.dataset.tab; });
+}));
+$("btnInit").addEventListener("click", initModel);
+$("btnRun").addEventListener("click", () => (running ? stop() : start()));
+$("btnStep").addEventListener("click", () => { stop(); if (stepOnce(1)) { redraw(); updateCharts(); } });
+$("layer").addEventListener("change", redraw);
+$("mapMain").addEventListener("click", pickAgent);
+$("mapMem").addEventListener("click", pickAgent);
+// Q: mapa z klawiatury – strzałki wybierają poprzedniego/następnego agenta w parku
+function selectAgent(i) {
+  $("p_selected_index").value = i;
+  onParamChange("selected_index");
+  snap = JSON.parse(py.runPython("M.snapshot()"));
+  redraw();
+  const p = snap.players.find((x) => x.i === i);
+  $("mapLive").textContent = L("Wybrany agent ", "Selected agent ") + i + (p && p.ch ? ": " + p.ch : "");
+}
+function mapKey(ev) {
+  const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[ev.key];
+  if (!d || !snap || !snap.players.length) return;
+  ev.preventDefault();
+  const ids = snap.players.filter((p) => p.in_park !== false).map((p) => p.i);
+  if (!ids.length) return;
+  const cur = ids.indexOf(parseInt($("p_selected_index").value, 10));
+  selectAgent(ids[((cur < 0 ? (d > 0 ? -1 : 0) : cur) + d + ids.length) % ids.length]);
+}
+["mapMain", "mapMem"].forEach((id) => { $(id).tabIndex = 0; $(id).setAttribute("role", "img"); $(id).addEventListener("keydown", mapKey); });
+$("tRun").addEventListener("click", runTests);
+// ---------- sieć: plik, gotowy park albo OSM (poprawki sieci z PD, web/psm.py) ----------
+let psmReady = false;
+async function ensurePsm() {
+  if (psmReady) return;
+  const r = await fetch("psm.py", { cache: "no-cache" });
+  if (!r.ok) throw new Error(L("brak psm.py obok strony", "psm.py missing next to the page") + " (HTTP " + r.status + ")");
+  py.FS.writeFile("psm.py", await r.text());
+  psmReady = true;
+}
+async function useGeo(text, name, fix) {
+  if (fix) await ensurePsm();
+  py.globals.set("_geo_text", text);
+  py.globals.set("_geo_name", name);
+  const i = JSON.parse(py.runPython("_prep_geo(_geo_text, _geo_name, " + (fix ? "True" : "False") + ")"));
+  geoState = null;
+  const base = name + ": " + i.nodes + L(" węzłów, ", " nodes, ") + i.edges + L(" odcinków", " edges");
+  const how = i.processed ? L(" (gotowy, już po poprawkach)", " (ready, already corrected)")
+    : i.fixed ? L("; poprawiono sieć: ", "; network corrected: ") + L("skrzyżowania ", "junctions ") + i.junctions_before + " → " + i.junctions_after +
+        (i.bridges ? L(", łączniki kawałków ", ", links between parts ") + i.bridges : "") +
+        (i.dead_ends_linked ? L(", połączone ślepe końce ", ", dead ends joined ") + i.dead_ends_linked : "")
+    : L(" (bez poprawek)", " (as drawn, no corrections)");
+  $("geoInfo").textContent = base + how + L(". Kliknij Inicjalizuj.", ". Click Initialise.");
+  $("btnParkSave").disabled = false;
+}
+$("geoFile").addEventListener("change", async (ev) => {
+  const f = ev.target.files[0]; if (!f || !py) return;
+  try { await useGeo(await f.text(), f.name.replace(/\.(geo)?json$/i, ""), $("geoFix").checked); }
+  catch (e) { geoState = null; $("geoInfo").textContent = UX.fileError(e, f.name); }
+});
+$("geoFix").addEventListener("change", () => {
+  // ponownie wczytaj wybrany plik z nowym ustawieniem poprawek
+  if ($("geoFile").files[0]) $("geoFile").dispatchEvent(new Event("change"));
+});
+function parkName() {
+  const v = $("parkSel").value;
+  return v === "__custom" ? $("parkCustom").value.trim() : v;
+}
+$("parkSel").addEventListener("change", () => {
+  const custom = $("parkSel").value === "__custom";
+  $("parkCustomRow").hidden = !custom;
+  $("btnParkLib").disabled = custom;
+  if (PARK_GAL) PARK_GAL.mark($("parkSel").value);
+});
+let PARKS = null;
+$("btnParkLib").addEventListener("click", () => loadParkLib());
+async function loadParkLib() {
+  if (!py) return false;
+  const name = parkName();
+  $("btnParkLib").disabled = true;
+  try {
+    if (!PARKS) {
+      const r = await fetch("parki/index.json", { cache: "no-cache" });
+      if (!r.ok) throw new Error("parki/index.json: HTTP " + r.status);
+      PARKS = (await r.json()).parks;
+    }
+    const it = PARKS.find((p) => p.name === name);
+    if (!it) throw new Error(L("tego parku nie ma w bibliotece", "this park is not in the library"));
+    const r = await fetch("parki/" + it.file, { cache: "no-cache" });
+    if (!r.ok) throw new Error(it.file + ": HTTP " + r.status);
+    await useGeo(await r.text(), name, true);
+    return true;
+  } catch (e) { geoState = null; $("geoInfo").textContent = L("Nie udało się: ", "Failed: ") + (e.message || pyError(e)) + "."; return false; }
+  finally { $("btnParkLib").disabled = $("parkSel").value === "__custom"; }
+}
+$("btnParkOsm").addEventListener("click", async () => {
+  if (!py) return;
+  const name = parkName();
+  if (!name) { $("geoInfo").textContent = L("Podaj nazwę parku.", "Enter a park name."); return; }
+  $("btnParkOsm").disabled = true;
+  geoState = null;
+  try {
+    await ensurePsm();
+    py.runPython("import psm");
+    const q = py.globals.get("psm").overpass_query(name);
+    const key = "osm:" + q;
+    let data = null, err = null;
+    try { data = localStorage.getItem(key); } catch (e) { data = null; }
+    for (const url of data === null ? ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
+                                        "https://overpass.private.coffee/api/interpreter"] : []) {
+      const host = new URL(url).host;
+      $("geoInfo").textContent = L("Pobieranie „", "Fetching “") + name + L("” z ", "” from ") + host + L("… (do 60 s)", "… (up to 60 s)");
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 60000);
+      try {
+        const r = await fetch(url, { method: "POST", body: "data=" + encodeURIComponent(q), signal: ctl.signal,
+          headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+        if (!r.ok) throw new Error(host + ": HTTP " + r.status);
+        data = await r.text();
+        if (!data.trim().startsWith("{")) throw new Error(host + L(": odpowiedź nie jest JSON", ": the response is not JSON"));
+        try { localStorage.setItem(key, data); } catch (e) { /* za duże */ }
+        break;
+      } catch (e) {
+        data = null;
+        err = e.name === "AbortError" ? new Error(host + L(": brak odpowiedzi w 60 s", ": no response within 60 s")) : e;
+      } finally { clearTimeout(timer); }
+    }
+    if (data === null) throw err || new Error(L("brak odpowiedzi", "no response"));
+    if (!(JSON.parse(data).elements || []).some((e) => e.type === "way" && (e.tags || {}).highway))
+      throw new Error(L("OSM nie zwrócił ścieżek dla tej nazwy", "OSM returned no paths for this name"));
+    await useGeo(data, name, true);
+  } catch (e) {
+    $("geoInfo").textContent = L("Nie udało się: ", "Failed: ") + (e.message || pyError(e)) + L(". Spróbuj innej nazwy albo za chwilę.", ". Try another name or try again shortly.");
+  } finally { $("btnParkOsm").disabled = false; }
+});
+$("btnParkSave").addEventListener("click", () => {
+  const t = py && py.globals.get("GEO"); if (!t) return;
+  const name = py.globals.get("_GEO_NAME");
+  download(name.toLowerCase().replace(/\s+/g, "_") + ".geojson", t, "application/geo+json");
+});
+// ---------- Moduł 4: strefy odpoczynku z pliku lub z OSM ----------
+let ZONES = null;   // FeatureCollection punktów w układzie pliku sieci
+let zoneMsg = null; // ostatni komunikat [pl, en]; null = tekst domyślny
+function zoneInfo(pl, en) { zoneMsg = [pl, en]; renderZoneInfo(); }
+function renderZoneInfo() {
+  if (zoneMsg) { $("zoneInfo").textContent = L(zoneMsg[0], zoneMsg[1]); return; }
+  $("zoneInfo").innerHTML = L(
+    "Strefy z pliku lub z OSM trafiają do parametru <code>rest_zone_file</code> (Moduł 4, włącz <code>rest_on</code>). Bez pliku zapis bierze strefy z bieżącego modelu.",
+    "Zones from a file or from OSM go into the <code>rest_zone_file</code> parameter (Module 4, switch on <code>rest_on</code>). Without a file, saving takes the current model's zones.");
+}
+const ZONE_FILE = "rest_zones.geojson";
+function geoFeatures() {
+  const t = py && py.globals.get("GEO");
+  return t ? (JSON.parse(t).features || []) : [];
+}
+function eachCoord(c, f) { if (typeof c[0] === "number") f(c); else c.forEach((q) => eachCoord(q, f)); }
+function centroid(coords) {
+  let sx = 0, sy = 0, n = 0;
+  eachCoord(coords, ([x, y]) => { sx += x; sy += y; n++; });
+  return [sx / n, sy / n];
+}
+function inRing([x, y], ring) {
+  let ins = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [x1, y1] = ring[i], [x2, y2] = ring[j];
+    if ((y1 > y) !== (y2 > y) && x < (x2 - x1) * (y - y1) / (y2 - y1) + x1) ins = !ins;
+  }
+  return ins;
+}
+function useZones(fc, label) {
+  ZONES = fc;
+  py.FS.writeFile(ZONE_FILE, JSON.stringify(fc));
+  const el = $("p_rest_zone_file");
+  if (el) { el.value = ZONE_FILE; onParamChange("rest_zone_file"); }
+  const kinds = {};
+  fc.features.forEach((f) => { const k = (f.properties || {}).kind || "inne"; kinds[k] = (kinds[k] || 0) + 1; });
+  const lst = Object.entries(kinds).map(([k, n]) => k + " " + n).join(", ");
+  zoneInfo(label[0] + ": liczba punktów " + fc.features.length + " (" + lst + "). Ustawiono rest_zone_file; włącz rest_on i kliknij Inicjalizuj.",
+           label[1] + ": " + fc.features.length + " points (" + lst + "). rest_zone_file is set; switch on rest_on and click Initialise.");
+  $("btnSaveZones").disabled = false;
+}
+async function fetchOsmZones() {
+  const feats = geoFeatures();
+  if (!feats.length) { zoneInfo("Najpierw wczytaj sieć ścieżek z GeoJSON w stopniach (lon, lat).", "Load a path network from GeoJSON in degrees (lon, lat) first."); return; }
+  let s = 90, w = 180, n = -90, e = -180;
+  feats.forEach((f) => f.geometry && eachCoord(f.geometry.coordinates, ([x, y]) => {
+    s = Math.min(s, y); n = Math.max(n, y); w = Math.min(w, x); e = Math.max(e, x);
+  }));
+  if (s < -90 || n > 90 || w < -180 || e > 180) { zoneInfo("Sieć nie jest w stopniach geograficznych, pobranie z OSM niemożliwe.", "The network is not in geographic degrees, so OSM cannot be queried."); return; }
+  const bb = [s, w, n, e].map((v) => v.toFixed(6)).join(",");
+  const q = '[out:json][timeout:60];(nwr["amenity"="bench"](' + bb + ');nwr["leisure"="picnic_table"](' + bb + '););out center tags;';
+  $("btnOsmZones").disabled = true;
+  zoneInfo("Pobieram z Overpass…", "Fetching from Overpass…");
+  let data = null, err = "";
+  for (const url of ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
+    try {
+      const r = await fetch(url, { method: "POST", body: "data=" + encodeURIComponent(q),
+                                   headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      data = await r.json(); break;
+    } catch (ex) { err = ex.message; }
+  }
+  $("btnOsmZones").disabled = false;
+  if (!data) { zoneInfo("Nie udało się pobrać z Overpass (" + err + ").", "Could not fetch from Overpass (" + err + ")."); return; }
+  // obrys parku (warstwa boundary), jeśli jest w pliku sieci; bez niego zostaje cały prostokąt
+  const rings = [];
+  feats.forEach((f) => {
+    const g = f.geometry, pr = f.properties || {};
+    if (!g || pr.layer !== "boundary") return;
+    if (g.type === "Polygon") rings.push(g.coordinates[0]);
+    if (g.type === "MultiPolygon") g.coordinates.forEach((pl) => rings.push(pl[0]));
+  });
+  const out = [];
+  for (const el of data.elements || []) {
+    const t = el.tags || {};
+    const kind = t.amenity === "bench" ? "bench" : t.leisure === "picnic_table" ? "picnic_table" : null;
+    const c = el.type === "node" ? [el.lon, el.lat] : el.center ? [el.center.lon, el.center.lat] : null;
+    if (!kind || !c) continue;
+    if (rings.length && !rings.some((r) => inRing(c, r))) continue;
+    out.push({ type: "Feature", properties: { layer: "rest_zones", kind, osm_id: el.type + "/" + el.id },
+               geometry: { type: "Point", coordinates: c } });
+  }
+  if (!out.length) { zoneInfo("OSM nie ma ławek ani stołów piknikowych w tym obszarze.", "OSM has no benches or picnic tables in this area."); return; }
+  const day = new Date().toISOString().slice(0, 10);
+  useZones({ type: "FeatureCollection", features: out }, ["OSM (" + day + (rings.length ? ", w obrysie parku)" : ", prostokąt sieci)"),
+                                                          "OSM (" + day + (rings.length ? ", inside the park boundary)" : ", network bounding box)")]);
+}
+$("btnOsmZones").addEventListener("click", fetchOsmZones);
+$("zoneFile").addEventListener("change", async (ev) => {
+  const f = ev.target.files[0]; if (!f || !py) return;
+  try {
+    const d = JSON.parse(await f.text());
+    const src = d.type === "FeatureCollection" ? d.features : [d.type === "Feature" ? d : { type: "Feature", properties: {}, geometry: d }];
+    const out = src.filter((x) => x.geometry).map((x) => ({ type: "Feature", properties: x.properties || {},
+      geometry: { type: "Point", coordinates: x.geometry.type === "Point" ? x.geometry.coordinates : centroid(x.geometry.coordinates) } }));
+    if (!out.length) throw new Error("brak geometrii");
+    useZones({ type: "FeatureCollection", features: out }, [f.name, f.name]);
+  } catch (e) { const m = UX.fileError(e, f.name); zoneInfo(m, m); }
+});
+$("btnSaveZones").addEventListener("click", () => {
+  let text = ZONES ? JSON.stringify(ZONES, null, 1) : (hasModel ? py.globals.get("_zones_geojson")() : "");
+  if (!text || !JSON.parse(text).features.length) { zoneInfo("Brak stref do zapisania (włącz rest_on i zainicjalizuj model albo pobierz z OSM).", "No zones to save (switch on rest_on and initialise the model, or fetch from OSM)."); return; }
+  download("rest_zones.geojson", text, "application/geo+json");
+});
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { redraw(); CMP.redraw(); });
+// ---------- język ----------
+let netKind = null, geoState = "default";
+const DUNBAR_LABELS = [() => L("średnio znanych partnerów", "mean known partners"),
+  () => L("różni partnerzy w oknie", "distinct partners in window"), () => L("zapomnienia / cykl", "forgettings / cycle")];
+
+function runLabel() { $("btnRun").textContent = running ? L("Pauza", "Pause") : L("Start", "Run"); }
+
+function renderNet() {
+  if (!netKind) return;
+  $("stNet").textContent = netKind === "geojson" ? "GeoJSON"
+    : netKind === "synthetic" ? L("syntetyczna", "synthetic") : L("sztuczny świat", "artificial world");
+}
+
+function renderSpec() {
+  const e = EXPS[$("bExp").value];
+  if (!e) return;
+  $("bDesc").textContent = scenarioText($("bExp").value);
+  renderScenarioTitles();
+  const shown = Object.entries(e.params).filter(([k]) => !["variant_name", "log_games"].includes(k))
+    .map(([k, v]) => k + "=" + v).join(", ");
+  const among = Object.entries(e.among || {}).map(([k, v]) => k + " ∈ {" + v.join(", ") + "}").join("; ");
+  $("bSpec").textContent = L("Oryginał: repeat ", "Original: repeat ") + e.repeat + ", until cycle > " + e.until +
+    (e.seed ? ", seed " + e.seed : "") + L(". Parametry: ", ". Parameters: ") + shown +
+    (among ? L(". Kombinacje: ", ". Combinations: ") + among : "") + ".";
+  $("bSeed").placeholder = e.seed ? String(e.seed) : L("losowy", "random");
+}
+
+function renderGeoInfo() {
+  if (geoState !== "default") return;
+  $("geoInfo").innerHTML = L(
+    "Brak pliku – użyta będzie syntetyczna sieć parkowa. Wczytaj <code>includes/gis/drogi.geojson</code>, żeby odtworzyć park.",
+    "No file – a synthetic park network will be used. Load <code>includes/gis/drogi.geojson</code> to reproduce the park.");
+}
+
+I18N.onChange(() => {
+  document.querySelectorAll("#paramForm summary").forEach((el) => { el.textContent = L(el.dataset.pl, I18N_CAT_EN[el.dataset.pl] || el.dataset.pl); });
+  document.querySelectorAll("#paramForm label[data-key]").forEach((el) => { el.textContent = L(el.dataset.pl, I18N_PARAM_EN[el.dataset.key] || el.dataset.pl); });
+  runLabel(); renderNet(); renderStats(); renderSpec(); renderGeoInfo(); renderZoneInfo(); renderSetInfo(); renderVersion(); renderRep(); renderBox();
+  sortSelects();
+  for (const ch of [chartScore, chartDunbar, chartShares]) {
+    if (!ch) continue;
+    ch.options.scales.x.title.text = L("cykl", "cycle");
+    if (ch === chartDunbar) ch.data.datasets.forEach((ds, i) => { ds.label = DUNBAR_LABELS[i](); });
+    ch.update("none");
+  }
+});
+renderGeoInfo();
+renderZoneInfo();
+runLabel();
+sortSelects();
+
+buildSimDownloads();
+
+// ---------- wygoda: pliki, podpowiedzi, puste panele, zapamiętane ustawienia ----------
+function simDownloads() { return [...$("simDownloads").querySelectorAll("button")]; }
+UX.fileInputs();
+UX.disabledHint(["btnRun", "btnStep", ...simDownloads()], "Najpierw kliknij Inicjalizuj.", "Click Initialise first.");
+UX.disabledHint("btnParkSave", "Najpierw wczytaj gotowy park, pobierz go z OSM albo wskaż plik sieci.", "Load a ready park, fetch one from OSM or choose a network file first.");
+UX.disabledHint("btnSaveZones", "Najpierw wczytaj albo pobierz strefy, albo włącz rest_on i kliknij Inicjalizuj.", "Load or fetch zones first, or switch on rest_on and click Initialise.");
+UX.disabledHint("bStop", "Działa w trakcie eksperymentu.", "Active while an experiment runs.");
+UX.emptyNote($("mapMain"), "Kliknij Inicjalizuj, żeby zobaczyć sieć i agentów.", "Click Initialise to see the network and the agents.");
+UX.emptyNote($("mapMem"), "Po inicjalizacji kliknij agenta na mapie obok.", "After initialisation, click an agent on the map next to this one.");
+document.querySelectorAll("[data-panel=sim] .chart-box").forEach((el) =>
+  UX.emptyNote(el, "Wykres pojawi się po inicjalizacji.", "The chart appears after initialisation."));
+
+let SET = null, setMsg = null;
+function initSettings() {
+  SET = UX.settings("sipd:ustawienia", ["speed", "seed"], ["#seed"]);
+  const n = SET.count;
+  setMsg = SET.restored === "link" ? [`Wczytano ustawienia z linku (zmienionych pól: ${n}).`, `Settings loaded from the link (${n} changed fields).`]
+    : SET.restored === "local" ? [`Przywrócono ostatnie ustawienia z tej przeglądarki (zmienionych pól: ${n}).`, `Restored your last settings from this browser (${n} changed fields).`]
+    : SET.restored === "badlink" ? ["Link z ustawieniami jest uszkodzony, więc go pominięto.", "The settings link is damaged, so it was ignored."]
+    : null;
+  renderSetInfo();
+  UX.refresh();
+}
+function renderSetInfo() { $("setInfo").textContent = setMsg ? L(setMsg[0], setMsg[1]) : ""; }
+$("btnReset").onclick = () => {
+  if (!SET) return;
+  SET.reset();
+  UX.refresh();
+  $("preset").value = "";
+  renderScenarioTitles();
+  setMsg = ["Przywrócono ustawienia startowe. Kliknij Inicjalizuj, żeby ich użyć.", "Default settings restored. Click Initialise to use them."];
+  renderSetInfo();
+};
+$("btnLink").onclick = async () => {
+  if (!SET) return;
+  const ok = await UX.copy(SET.link());
+  setMsg = ok ? ["Skopiowano link z bieżącymi ustawieniami (z seedem).", "Copied a link with the current settings (including the seed)."] : null;
+  renderSetInfo();
+};
+
+// ---------- najważniejsze parametry, suwaki, porównanie, skróty ----------
+const BASIC_KEYS = ["compat_core", "compat_N", "game_type", "vision_radius", "player_speed", "dunbar_limit", "evolution_on",
+  "network_variant"];
+const SLIDERS = { compat_N: [10, 500, 10], vision_radius: [5, 60, 1], player_speed: [0.5, 10, 0.5], dunbar_limit: [0, 150, 1] };
+const CMP = UX.compare($("cmpPanel"), [
+  { key: "gpp", pl: "gier na partnera", en: "games per partner" },
+  { key: "enc_rem", pl: "spotkań z pamiętanym (%)", en: "encounters with a remembered partner (%)" },
+  { key: "known", pl: "znanych partnerów (średnio)", en: "known partners (mean)" },
+  { key: "distinct", pl: "różnych partnerów w oknie", en: "distinct partners in window" },
+  { key: "share_d", pl: "udział D (%)", en: "share of D (%)" },
+]);
+let runNo = 0, tryLabel = null, lastConfig = null, batchConfig = null, liveChanged = false, MODEL_HASH = "", stopAt = null;
+UX.shortcuts({
+  Space: () => { if (!$("btnRun").disabled) $("btnRun").click(); },
+  ArrowRight: () => { if (!$("btnStep").disabled) $("btnStep").click(); },
+}, () => !document.querySelector('section[data-panel="sim"]').hidden);
+
+// średnia liczba gier na partnera (metoda modelu, tylko odczyt)
+function gamesPerPartner() { try { return hasModel ? py.runPython("M.mean_games_per_partner()") : 0; } catch (e) { return 0; } }
+function netLabel() {
+  if (netKind !== "geojson") return netKind || "–";
+  try { return py.globals.get("_GEO_NAME"); } catch (e) { return "GeoJSON"; }
+}
+// ustawienia przebiegu do config.json (te same, z którymi zainicjalizowano model)
+function simConfig() {
+  return { model: "SIPD", model_file: "sipd.py", model_version: MODEL_HASH, app: location.origin + location.pathname,
+    saved: new Date().toISOString(), seed: $("seed").value.trim() || null, network: netLabel(), params: readParams() };
+}
+
+// ---------- Co wypróbować ----------
+// rdzeń zgodności: strategie klasyczne, ruch losowy po sieci; 3000 cykli, seed 1
+const TRY_BASE = { compat_core: true, network_cleanup: true, vision_radius: 30, player_speed: 2.0, log_games: false };
+const TRY = [
+  { title: ["Mały i duży park przy tej samej gęstości", "A small and a large park at the same density"],
+    what: ["Park Staszica (ok. 2 km ścieżek) i Park Południowy (ok. 8 km), w obu ok. 20 osób na kilometr ścieżki: 44 i 170 agentów.",
+           "Staszic Park (about 2 km of paths) and South Park (about 8 km), both with about 20 people per kilometre of path: 44 and 170 agents."],
+    look: ["„gier na partnera” w statystykach i na wykresie porównania.", "“games per partner” in the statistics and on the comparison chart."],
+    expect: ["W małym parku te same osoby spotykają się wyraźnie częściej: gier na partnera jest więcej (w tym przebiegu mniej więcej dwa razy), choć gęstość ludzi jest ta sama.",
+             "In the small park the same people meet clearly more often: there are more games per partner (about twice as many in this run), although the density of people is the same."],
+    variants: [
+      { label: ["Park Staszica, 44 agentów", "Staszic Park, 44 agents"], park: "Park Staszica", params: { compat_N: 44 } },
+      { label: ["Park Południowy, 170 agentów", "South Park, 170 agents"], park: "Park Południowy", params: { compat_N: 170 } }] },
+  { title: ["Mniej ścieżek: wariant fragmented", "Fewer paths: the fragmented variant"],
+    what: ["Park Południowy, 80 agentów. W drugim wariancie model usuwa ok. 20% krawędzi sieci tak, żeby sieć została spójna.",
+           "South Park, 80 agents. In the second variant the model removes about 20% of the network's edges while keeping the network connected."],
+    look: ["„gier na partnera” i „znanych partnerów”.", "“games per partner” and “known partners”."],
+    expect: ["Przy uboższej sieci spacerowicze częściej trafiają na tych samych ludzi: gier na partnera przybywa, a znanych partnerów jest trochę mniej.",
+             "With a sparser network, strollers run into the same people more often: games per partner rise and there are slightly fewer known partners."],
+    variants: [
+      { label: ["sieć pełna", "full network"], park: "Park Południowy", params: { compat_N: 80 } },
+      { label: ["fragmented", "fragmented"], park: "Park Południowy", params: { compat_N: 80, network_variant: "fragmented" } }] },
+  { title: ["Spacer bez celu i wyjścia do celów", "Strolling and trips to destinations"],
+    what: ["Park Południowy, 80 agentów. W drugim wariancie agenci wchodzą wejściami na obrzeżu i idą najkrótszą drogą do kolejnych celów (8 punktów rozłożonych po parku), gdzie zostają na chwilę.",
+           "South Park, 80 agents. In the second variant agents enter at gates on the edge and take the shortest route to successive destinations (8 points spread over the park), where they stay for a while."],
+    look: ["„znanych partnerów” oraz warstwę mapy „komórki: spotkania powtórne”.", "“known partners” and the “cells: repeat encounters” map layer."],
+    expect: ["Z celami agenci przecinają park najkrótszymi drogami i poznają wyraźnie więcej różnych osób. Na mapie zobacz, czy powtórne spotkania przesuwają się z krawędzi w okolice celów.",
+             "With destinations, agents cross the park on shortest routes and get to know clearly more different people. On the map, see whether repeat encounters move from the edges towards the destinations."],
+    variants: [
+      { label: ["spacer bez celu", "strolling"], park: "Park Południowy", params: { compat_N: 80 } },
+      { label: ["wyjścia do celów", "trips to destinations"], park: "Park Południowy",
+        params: { compat_N: 80, movement_mode: "destinations", dest_count: 8, dest_placement: "dispersed", dest_dwell: 300 } }] },
+  { title: ["Krótkie i długie wizyty", "Short and long visits"],
+    what: ["Park Południowy, pula 200 odwiedzających, w parku średnio jedna czwarta. Wizyta trwa średnio 250 albo 3000 cykli; kto wychodzi, wraca później z pamięcią partnerów.",
+           "South Park, a pool of 200 visitors, a quarter of them in the park on average. A visit lasts 250 or 3000 cycles on average; whoever leaves comes back later with their memory of partners."],
+    look: ["„gier na partnera” i „znanych partnerów”.", "“games per partner” and “known partners”."],
+    expect: ["Przy krótkich wizytach w parku ciągle pojawiają się nowe osoby: gier na partnera jest mniej, a znanych partnerów więcej niż przy długich wizytach.",
+             "With short visits new people keep arriving: there are fewer games per partner and more known partners than with long visits."],
+    variants: [
+      { label: ["wizyty po 250 cykli", "250-cycle visits"], park: "Park Południowy", params: { compat_N: 200, bank_on: true, bank_present_share: 0.25, bank_mean_stay: 250 } },
+      { label: ["wizyty po 3000 cykli", "3000-cycle visits"], park: "Park Południowy", params: { compat_N: 200, bank_on: true, bank_present_share: 0.25, bank_mean_stay: 3000 } }] },
+];
+async function runTry(it, i) {
+  document.querySelector('nav.tabs button[data-tab="sim"]').click();
+  stop();
+  if (i === 0) CMP.clear(); else CMP.keep();
+  const v = it.variants[i];
+  Object.keys(DEFAULTS).forEach((k) => setInput($("p_" + k), DEFAULTS[k]));
+  Object.entries(Object.assign({}, TRY_BASE, v.params)).forEach(([k, val]) => setInput($("p_" + k), val));
+  $("preset").value = ""; renderScenarioTitles();
+  $("seed").value = "1";
+  $("speed").value = 50;
+  UX.refresh();
+  if (SET) SET.save();
+  setMsg = null; renderSetInfo();
+  UX.tryBanner($("tryBanner"), it, i, runTry);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (v.park) {
+    $("parkSel").value = v.park; $("parkCustomRow").hidden = true;
+    if (!(await loadParkLib())) return;
+  }
+  tryLabel = v.label;
+  MOB.show("results");
+  initModel();
+  if (hasModel) { stopAt = 3000; start(); }
+}
+UX.tryCards($("tryList"), TRY, runTry, runReps);
+
+// ---------- K: oba warianty × 5 seedów, bez animacji ----------
+const REP_METRICS = [
+  { key: "gpp", pl: "gier na partnera", en: "games per partner" },
+  { key: "enc_rem", pl: "spotkań z pamiętanym (%)", en: "encounters with a remembered partner (%)" },
+  { key: "known", pl: "znanych partnerów (średnio)", en: "known partners (mean)" },
+  { key: "distinct", pl: "różnych partnerów w oknie", en: "distinct partners in window" },
+  { key: "share_d", pl: "udział D (%)", en: "share of D (%)" },
+];
+let repLast = null;
+function renderRep() {
+  if (!repLast) return;
+  $("repTitle").textContent = L("Powtórzenia: ", "Replicates: ") + L(repLast.it.title[0], repLast.it.title[1]);
+  UX.repTable($("repTable"), repLast.it.variants.map((v) => v.label), REP_METRICS, repLast.res, repLast.seeds);
+}
+// surowy tekst parku z biblioteki (poprawki sieci robi zadanie w tle)
+async function parkIndex() {
+  if (!PARKS) {
+    const r = await fetch("parki/index.json", { cache: "no-cache" });
+    if (!r.ok) throw new Error("parki/index.json: HTTP " + r.status);
+    PARKS = (await r.json()).parks;
+  }
+  return PARKS;
+}
+async function libText(name) {
+  await parkIndex();
+  const it = PARKS.find((p) => p.name === name);
+  if (!it) throw new Error(name + L(": brak w bibliotece", ": not in the library"));
+  const r = await fetch("parki/" + it.file, { cache: "no-cache" });
+  if (!r.ok) throw new Error(it.file + ": HTTP " + r.status);
+  return r.text();
+}
+async function runReps(it) {
+  if (!py) return;
+  document.querySelector('nav.tabs button[data-tab="sim"]').click();
+  stop();
+  MOB.show("results");
+  UX.tryBanner($("tryBanner"), null);
+  const seeds = [1, 2, 3, 4, 5], res = it.variants.map(() => []), CYC = 3000;
+  repLast = { it, seeds, res };
+  $("repPanel").hidden = false; $("repStop").disabled = false; $("repTable").replaceChildren();
+  renderRep();
+  $("repPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("repProg").textContent = L(...BG_START);
+  const t0 = performance.now();
+  let err = "", out = { stopped: false };
+  try {
+    const geos = {};
+    for (const v of it.variants) if (v.park && !geos[v.park]) geos[v.park] = await libText(v.park);
+    const runs = [];
+    it.variants.forEach((v, vi) => seeds.forEach((seed) => runs.push({ vi, seed, geo: v.park || null,
+      params: Object.assign({}, DEFAULTS, TRY_BASE, v.params) })));
+    out = await BG.run("_job_runs(_J_runs, _J_geos, _J_cyc, 250)",
+      { _J_runs: JSON.stringify(runs), _J_geos: JSON.stringify(geos), _J_cyc: CYC },
+      (ev) => {
+        const r = runs[ev.k];
+        if (ev.t === "run") { res[r.vi].push(ev.m); renderRep(); return; }
+        $("repProg").textContent = `${L("wariant", "variant")} ${r.vi + 1}/${it.variants.length} · seed ${r.seed} · ${L("cykl", "cycle")} ${ev.cycle} · ${((performance.now() - t0) / 1000).toFixed(0)} s`;
+      });
+  } catch (e) { err = pyError(e); }
+  $("repProg").textContent = err ? L("Błąd: ", "Error: ") + err
+    : (out.stopped ? L("Zatrzymano", "Stopped") : L("Gotowe", "Done")) + ` · ${((performance.now() - t0) / 1000).toFixed(0)} s`;
+  $("repStop").disabled = true;
+}
+$("repStop").onclick = () => BG.stop();
+$("repStop").after(UX.linkButton(() => UX.tryLink(TRY.indexOf(repLast.it), "reps"), true));
+UX.disabledHint("repStop", "Działa w trakcie liczenia powtórzeń.", "Active while replicates run.");
+
+// ---------- V: wszystkie parki z biblioteki ----------
+let parksRes = null;
+function parkGroups() {
+  const names = [...new Set(parksRes.runs.map((r) => r.park))].sort((a, b) => a.localeCompare(b, "pl"));
+  return names.map((name) => ({ label: name, N: parksRes.runs.find((r) => r.park === name).params.compat_N, recs: parksRes.res.filter((r) => r.park === name) }));
+}
+function renderParks() {
+  if (!parksRes) return;
+  const groups = parkGroups();
+  const sel = $("vMetric");
+  if (!sel.options.length) { REP_METRICS.forEach((m) => sel.add(new Option(L(m.pl, m.en), m.key))); }
+  UX.groupTable($("vTable"), groups, REP_METRICS, parksRes.dens ? [{ pl: "agentów (compat_N)", en: "agents (compat_N)", get: (g) => String(g.N) }] : [],
+    { ref: REP_METRICS.find((m) => m.key === sel.value) || REP_METRICS[0] });
+  $("vBox").hidden = !parksRes.res.length;
+  if ($("vBox").hidden) return;
+  [...sel.options].forEach((o) => { const m = REP_METRICS.find((x) => x.key === o.value); o.textContent = L(m.pl, m.en); });
+  UX.boxPlot($("vCanvas"), groups.map((g) => ({ label: g.label.replace(/^Park /, ""), values: g.recs.map((r) => r[sel.value]) })),
+    sel.options[sel.selectedIndex].textContent);
+}
+async function runParks() {
+  if (!py) return;
+  const cyc = Math.max(1, parseInt($("vCycles").value, 10) || 3000);
+  const ns = Math.min(30, Math.max(1, parseInt($("vSeeds").value, 10) || 1));
+  const base = readParams();
+  // compat_N ustala liczbę agentów tylko w rdzeniu zgodności
+  const dens = $("vN").value === "density" && !!base.compat_core;
+  const note = $("vN").value === "density" && !dens
+    ? L(" · rdzeń zgodności wyłączony, więc liczba agentów jest z ustawień", " · compatibility core is off, so the number of agents comes from the settings") : "";
+  $("vRun").disabled = true; $("vStop").disabled = false; $("vDl").disabled = true;
+  $("vProg").textContent = L(...BG_START);
+  const t0 = performance.now();
+  let err = "", out = { stopped: false };
+  try {
+    await parkIndex();
+    const geos = {};
+    for (const p of PARKS) geos[p.name] = await libText(p.name);
+    const runs = [];
+    PARKS.forEach((p) => { for (let seed = 1; seed <= ns; seed++) runs.push({ park: p.name, seed, geo: p.name,
+      params: Object.assign({}, base, { log_games: false }, dens ? { compat_N: Math.max(2, Math.round(20 * p.length_m / 1000)) } : {}) }); });
+    parksRes = { runs, res: [], dens, cyc, base };
+    renderParks();
+    out = await BG.run("_job_runs(_J_runs, _J_geos, _J_cyc, 250)",
+      { _J_runs: JSON.stringify(runs), _J_geos: JSON.stringify(geos), _J_cyc: cyc },
+      (ev) => {
+        const r = runs[ev.k];
+        if (ev.t === "run") { parksRes.res.push(Object.assign({ park: r.park, seed: r.seed, compat_N: r.params.compat_N }, ev.m)); renderParks(); return; }
+        $("vProg").textContent = `${parksRes.res.length + 1}/${runs.length} · ${r.park} · seed ${r.seed} · ${L("cykl", "cycle")} ${ev.cycle} · ${((performance.now() - t0) / 1000).toFixed(0)} s`;
+      });
+  } catch (e) { err = pyError(e); }
+  $("vProg").textContent = err ? L("Błąd: ", "Error: ") + err
+    : (out.stopped ? L("Zatrzymano", "Stopped") : L("Gotowe", "Done")) + ` · ${parksRes ? parksRes.res.length : 0} ${L("przebiegów", "runs")} · ${((performance.now() - t0) / 1000).toFixed(0)} s` + note;
+  $("vRun").disabled = false; $("vStop").disabled = true; $("vDl").disabled = !(parksRes && parksRes.res.length);
+}
+$("vRun").onclick = runParks;
+$("vStop").onclick = () => BG.stop();
+$("vMetric").onchange = renderParks;
+$("vDl").onclick = () => {
+  const keys = ["park", "seed", ...(parksRes.dens ? ["compat_N"] : []), ...REP_METRICS.map((m) => m.key)];
+  const q = (v) => (typeof v === "string" && /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v);
+  download("parks.csv", [keys.join(","), ...parksRes.res.map((r) => keys.map((k) => q(r[k])).join(","))].join("\n") + "\n");
+};
+UX.disabledHint("vStop", "Działa w trakcie porównania parków.", "Active while the parks are compared.");
+
+// ---------- wiele projektów (pliki użytkownika) -> ranking ----------
+let multi = { items: [], res: null };
+async function multiFilesChanged() {
+  const fs = [...$("mFiles").files];
+  multi = { items: [], res: null };
+  const bad = [];
+  if (fs.length) { try { await ensurePsm(); } catch (e) { bad.push(pyError(e)); } }
+  for (const f of fs) {
+    const name = f.name.replace(/\.(geo)?json$/i, "");
+    try {
+      const text = await f.text();
+      py.globals.set("_mc_text", text); py.globals.set("_mc_name", name);
+      const info = JSON.parse(py.runPython("_geo_check(_mc_text, _mc_name)"));
+      multi.items.push({ name, text, length_m: info.length_m, nodes: info.nodes, edges: info.edges });
+    } catch (e) { bad.push(UX.fileError(e, f.name)); }
+  }
+  const ok = multi.items.map((it) => `${it.name} (${(it.length_m / 1000).toFixed(2).replace(".", L(",", "."))} km, ${it.edges} ${L("odc.", "edges")})`);
+  $("mInfo").textContent = (ok.length ? L("Projekty: ", "Projects: ") + ok.join("; ") + ". " : "") + bad.join(" ");
+  $("mRun").disabled = multi.items.length < 2;
+  renderMulti();
+}
+function multiGroups() {
+  const k = $("mMetric").value;
+  const gs = multi.items.map((it) => ({ label: it.name, N: multi.res.ns[it.name], km: it.length_m / 1000, recs: multi.res.rows.filter((r) => r.project === it.name) }));
+  const m = (g) => { const a = g.recs.map((r) => r[k]).filter((v) => typeof v === "number"); return a.length ? UX.mean(a) : Infinity; };
+  return gs.sort((a, b) => m(a) - m(b)).map((g, i) => Object.assign(g, { label: (i + 1) + ". " + g.label }));
+}
+function renderMulti() {
+  const sel = $("mMetric");
+  if (!sel.options.length) REP_METRICS.forEach((m) => sel.add(new Option(L(m.pl, m.en), m.key)));
+  [...sel.options].forEach((o) => { const m = REP_METRICS.find((x) => x.key === o.value); o.textContent = L(m.pl, m.en); });
+  $("mBox").hidden = !(multi.res && multi.res.rows.length);
+  if (!multi.res) { $("mTable").replaceChildren(); return; }
+  const groups = multiGroups(), ref = REP_METRICS.find((m) => m.key === sel.value);
+  UX.groupTable($("mTable"), groups, REP_METRICS, [{ pl: "km ścieżek", en: "km of paths", get: (g) => g.km.toFixed(2) },
+    ...(multi.res.dens ? [{ pl: "agentów (compat_N)", en: "agents (compat_N)", get: (g) => String(g.N) }] : [])], { ref });
+  if (!$("mBox").hidden) UX.boxPlot($("mCanvas"), groups.map((g) => ({ label: g.label, values: g.recs.map((r) => r[sel.value]) })), L(ref.pl, ref.en));
+}
+async function runMulti() {
+  if (!py || multi.items.length < 2) return;
+  const cyc = Math.max(1, parseInt($("mCycles").value, 10) || 3000);
+  const ns = Math.min(30, Math.max(1, parseInt($("mSeeds").value, 10) || 1));
+  const base = readParams();
+  const dens = $("mN").value === "density" && !!base.compat_core;
+  const note = $("mN").value === "density" && !dens
+    ? L(" · rdzeń zgodności wyłączony, więc liczba agentów jest z ustawień", " · compatibility core is off, so the number of agents comes from the settings") : "";
+  const geos = {}, runs = [], cnt = {};
+  multi.items.forEach((it) => {
+    geos[it.name] = it.text;
+    cnt[it.name] = dens ? Math.max(2, Math.round(20 * it.length_m / 1000)) : null;
+    for (let seed = 1; seed <= ns; seed++) runs.push({ name: it.name, seed, geo: it.name,
+      params: Object.assign({}, base, { log_games: false }, dens ? { compat_N: cnt[it.name] } : {}) });
+  });
+  multi.res = { rows: [], ns: cnt, cyc, base, dens };
+  $("mRun").disabled = true; $("mStop").disabled = false; $("mDl").disabled = true;
+  $("mProg").textContent = L(...BG_START);
+  const t0 = performance.now();
+  let err = "", out = { stopped: false };
+  try {
+    out = await BG.run("_job_runs(_J_runs, _J_geos, _J_cyc, 250)", { _J_runs: JSON.stringify(runs), _J_geos: JSON.stringify(geos), _J_cyc: cyc }, (ev) => {
+      const r = runs[ev.k];
+      if (ev.t === "run") { multi.res.rows.push(Object.assign({ project: r.name, seed: r.seed, compat_N: r.params.compat_N }, ev.m)); renderMulti(); return; }
+      $("mProg").textContent = `${multi.res.rows.length + 1}/${runs.length} · ${r.name} · seed ${r.seed} · ${L("cykl", "cycle")} ${ev.cycle} · ${((performance.now() - t0) / 1000).toFixed(0)} s`;
+    });
+  } catch (e) { err = pyError(e); }
+  $("mProg").textContent = err ? L("Błąd: ", "Error: ") + err
+    : (out.stopped ? L("Zatrzymano", "Stopped") : L("Gotowe", "Done")) + ` · ${multi.res.rows.length} ${L("przebiegów", "runs")} · ${((performance.now() - t0) / 1000).toFixed(0)} s` + note;
+  $("mRun").disabled = false; $("mStop").disabled = true; $("mDl").disabled = !multi.res.rows.length;
+  renderMulti();
+}
+$("mFiles").addEventListener("change", () => { if (py) multiFilesChanged(); });
+$("mRun").onclick = runMulti;
+$("mStop").onclick = () => BG.stop();
+$("mMetric").onchange = renderMulti;
+$("mDl").onclick = () => {
+  const keys = ["project", "seed", ...(multi.res.dens ? ["compat_N"] : []), ...REP_METRICS.map((m) => m.key)];
+  const q = (v) => (typeof v === "string" && /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v);
+  download("projects.csv", [keys.join(","), ...multi.res.rows.map((r) => keys.map((k) => q(r[k])).join(","))].join("\n") + "\n");
+};
+UX.disabledHint("mRun", "Wybierz co najmniej dwa pliki projektów.", "Choose at least two project files.");
+UX.disabledHint("mDl", "Najpierw policz ranking.", "Compute the ranking first.");
+I18N.onChange(renderMulti);
+renderMulti();
+UX.disabledHint("vDl", "Najpierw porównaj parki.", "Compare the parks first.");
+I18N.onChange(renderParks);
+
+// ---------- GAMA: pakiet do uruchomienia u siebie i połączenie z serwerem GAMA ----------
+// Model GAML z ustawieniami strony buduje web/gama_export.py (kopia models/SIPD.gaml z podmienionymi wartościami
+// zmiennych globalnych, sieć w SHP). Wyniki GAMA (z pliku albo z serwera) strona zestawia z Pythonem: te same
+// ustawienia, sieć i seedy.
+const G_METRICS = [
+  { key: "payoff_all", pl: "średnia wypłata", en: "mean payoff" },
+  { key: "known_partners", pl: "znani partnerzy", en: "known partners" },
+  { key: "distinct_partners", pl: "różni partnerzy w oknie", en: "distinct partners in the window" },
+  { key: "games_per_partner", pl: "gier na partnera", en: "games per partner" },
+  { key: "enc_share_remembered", pl: "spotkania z pamiętanymi", en: "encounters with remembered partners" },
+  { key: "d_share", pl: "udział ruchów D", en: "share of D moves" },
+  { key: "share_ALLD", pl: "udział ALLD", en: "ALLD share" },
+  { key: "share_ALLC", pl: "udział ALLC", en: "ALLC share" },
+];
+const GM = { src: null, gama: [], py: [], ws: null, stop: false };
+const G_FILE_KEYS = ["entrance_file", "rest_zone_file", "dest_file"];
+async function gamaSource() {
+  if (GM.src) return GM.src;
+  let src = null;
+  // GitHub Pages: model obok strony; lokalnie (serwer w katalogu repozytorium): ../models/
+  for (const url of ["SIPD.gaml", "../models/SIPD.gaml"]) {
+    try { const r = await fetch(url, { cache: "no-cache" }); if (r.ok) { src = await r.text(); break; } } catch (e) { /* następny adres */ }
+  }
+  if (!src) throw new Error(L("nie znaleziono pliku SIPD.gaml obok strony", "SIPD.gaml was not found next to the page"));
+  const r = await fetch("gama_export.py", { cache: "no-cache" });
+  if (!r.ok) throw new Error("gama_export.py: HTTP " + r.status);
+  py.FS.writeFile("gama_export.py", await r.text());
+  GM.src = src;
+  return src;
+}
+function gamaSeeds() {
+  const out = [];
+  $("gSeeds").value.split(/[,;\s]+/).filter(Boolean).forEach((t) => {
+    const m = /^(\d+)-(\d+)$/.exec(t);
+    if (m) for (let i = +m[1]; i <= +m[2] && out.length < 200; i++) out.push(i);
+    else if (/^\d+$/.test(t)) out.push(+t);
+  });
+  return [...new Set(out)];
+}
+function gamaMode() { return document.querySelector('input[name="gMode"]:checked').value; }
+function gamaModeChanged() {
+  const m = gamaMode();
+  document.querySelectorAll("[data-gmode]").forEach((el) => { el.hidden = el.dataset.gmode !== m; });
+  try { localStorage.setItem("sipd:gama-mode", m); } catch (e) { /* bez zapamiętywania */ }
+}
+function gamaNetLabel() {
+  const geo = py ? py.globals.get("GEO") : null;
+  return geo ? py.globals.get("_GEO_NAME") : L("sieć syntetyczna ", "synthetic network ") + readParams().synthetic_grid + "×" + readParams().synthetic_grid;
+}
+function gamaCycles() {
+  if (!py) return;
+  const p = readParams();
+  $("gCycles").textContent = L(`Długość przebiegu: ${p.end_cycle} cykli (end_cycle z zakładki Symulacja), sieć: ${gamaNetLabel()}.`,
+    `Run length: ${p.end_cycle} cycles (end_cycle from the Simulation tab), network: ${gamaNetLabel()}.`);
+}
+// pliki z parametrów (wejścia, strefy, cele) dla obliczeń Pythona w tle
+function gamaFiles(p) {
+  const files = {};
+  G_FILE_KEYS.forEach((k) => { if (p[k]) try { files[p[k]] = py.FS.readFile(p[k], { encoding: "utf8" }); } catch (e) { /* brak pliku: błąd pokaże model */ } });
+  return files;
+}
+async function gamaBuild(zip) {
+  const src = await gamaSource();
+  const seeds = gamaSeeds();
+  if (!seeds.length) throw new Error(L("podaj seedy, np. 1, 2, 3 albo 1-10", "enter seeds, e.g. 1, 2, 3 or 1-10"));
+  const meta = { model: "SIPD", model_file: "SIPD.gaml", python_model_version: MODEL_HASH, network: gamaNetLabel(),
+    app: location.origin + location.pathname, saved: new Date().toISOString() };
+  let res;
+  try {
+    res = JSON.parse(py.globals.get("_gama_build")(JSON.stringify(readParams()), JSON.stringify(seeds), JSON.stringify(meta), src, zip));
+  } catch (e) { throw new Error(pyError(e)); }
+  const by = (w) => res.report.filter((r) => r[2] === w);
+  const pyOnly = by("python").map((r) => r[0]);
+  $("gParams").textContent = L(`Model ${res.info.model_file}: ${by("gaml").length + by("forced").length} ustawień w kodzie GAML, sieć w SHP (${res.info.edges} odcinków). Pakiet zawsze zapisuje compat_results i nie prowadzi dziennika gier (log_games = false).`,
+    `Model ${res.info.model_file}: ${by("gaml").length + by("forced").length} settings in the GAML code, the network as SHP (${res.info.edges} segments). The package always writes compat_results and keeps no game log (log_games = false).`) +
+    (pyOnly.length ? L(" Bez odpowiednika w GAML: ", " No GAML counterpart: ") + pyOnly.join(", ") + "." : "");
+  return { seeds, res };
+}
+async function gamaDownload() {
+  $("gProg").textContent = L("Przygotowanie pakietu…", "Preparing the package…");
+  try {
+    const { res } = await gamaBuild(true);
+    const data = py.FS.readFile("/tmp/sipd_gama.zip");
+    const url = URL.createObjectURL(new Blob([data], { type: "application/zip" }));
+    const a = document.createElement("a"); a.href = url; a.download = "sipd_gama_" + res.info.hash + ".zip";
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    $("gProg").textContent = L(`Pobrano sipd_gama_${res.info.hash}.zip. Wyniki zapiszą się w ${res.info.results}.`,
+      `Downloaded sipd_gama_${res.info.hash}.zip. The results will be saved in ${res.info.results}.`);
+  } catch (e) { $("gProg").textContent = L("Błąd: ", "Error: ") + (e.message || String(e)).split("\n").slice(-2).join(" "); }
+}
+// wynik GAMA: wiersze compat_results; Python liczony w tle z tymi samymi seedami
+async function gamaCompare(rows, label, fileHash) {
+  GM.gama = rows; GM.py = [];
+  const { res } = await gamaBuild(false);
+  const note = fileHash && fileHash !== res.info.hash
+    ? L(` Uwaga: plik pochodzi z innych ustawień (${fileHash}) niż bieżące (${res.info.hash}); Python liczy bieżące.`,
+        ` Note: the file comes from different settings (${fileHash}) than the current ones (${res.info.hash}); Python uses the current ones.`) : "";
+  renderGama();
+  const params = readParams();
+  const seeds = [...new Set(rows.map((r) => r.seed).filter((s) => typeof s === "number"))].map((s) => Math.round(s));
+  const runs = (seeds.length ? seeds : gamaSeeds()).map((seed) => ({ seed, params }));
+  const t0 = performance.now();
+  try {
+    const out = await BG.run("_job_compat(_J_runs, _J_geo)", { _J_runs: JSON.stringify(runs), _J_geo: py.globals.get("GEO") || null }, (ev) => {
+      const r = runs[ev.k];
+      if (ev.t === "run") { GM.py.push(Object.assign({ seed: r.seed }, ev.row)); renderGama(); return; }
+      $("gProg").textContent = label + " · Python: seed " + r.seed + " (" + (ev.k + 1) + "/" + runs.length + L(") · cykl ", ") · cycle ") + ev.cycle + " · " + ((performance.now() - t0) / 1000).toFixed(0) + " s";
+    }, gamaFiles(params));
+    $("gProg").textContent = label + (out.stopped ? L(" · Python zatrzymany", " · Python stopped") : L(" · Python gotowy", " · Python done")) + note;
+  } catch (e) { $("gProg").textContent = L("Błąd: ", "Error: ") + (e.message || String(e)).split("\n").slice(-2).join(" "); }
+}
+const gNum = (rs, k) => rs.map((r) => r[k]).filter((v) => typeof v === "number");
+function renderGama() {
+  const g = GM.gama, p = GM.py;
+  if (!g.length) { $("gTable").replaceChildren(); $("gBox").hidden = true; $("gSeedTable").replaceChildren(); $("gDl").disabled = true; $("gNote").textContent = ""; return; }
+  UX.groupTable($("gTable"), [{ label: "GAMA", recs: g }, { label: "Python", recs: p }], G_METRICS);
+  $("gNote").textContent = p.length ? L("Generatory liczb losowych GAMA i Pythona są różne, więc porównuj średnie z kilku seedów, nie pojedyncze przebiegi.",
+    "GAMA and Python use different random number generators, so compare means over several seeds, not single runs.") : "";
+  const sel = $("gMetric");
+  if (!sel.options.length) G_METRICS.forEach((m) => sel.add(new Option(L(m.pl, m.en), m.key)));
+  [...sel.options].forEach((o) => { const m = G_METRICS.find((x) => x.key === o.value); o.textContent = L(m.pl, m.en); });
+  $("gBox").hidden = false;
+  UX.boxPlot($("gCanvas"), [{ label: "GAMA", values: gNum(g, sel.value) }, { label: "Python", values: gNum(p, sel.value) }],
+    sel.options[sel.selectedIndex].textContent);
+  const t = document.createElement("table"); t.className = "cmp-table";
+  const h = t.insertRow();
+  const shown = G_METRICS.slice(0, 5);
+  ["seed", ...shown.flatMap((m) => [L(m.pl, m.en) + " GAMA", L(m.pl, m.en) + " Python"])].forEach((x, i) => { const th = document.createElement("th"); th.textContent = x; if (i) th.className = "num"; h.append(th); });
+  const f = (v) => (typeof v !== "number" ? "–" : Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(3));
+  [...g].sort((a, b) => a.seed - b.seed).forEach((r) => {
+    const q = p.find((x) => x.seed === r.seed) || {};
+    const tr = t.insertRow();
+    [String(r.seed), ...shown.flatMap((m) => [f(r[m.key]), f(q[m.key])])].forEach((v, i) => { const td = tr.insertCell(); td.textContent = v; if (i) td.className = "num mono"; });
+  });
+  $("gSeedTable").replaceChildren(t);
+  $("gDl").disabled = false;
+}
+function gamaRows(text) { return JSON.parse(py.globals.get("_gama_read")(text)); }
+$("gFile").addEventListener("change", async (ev) => {
+  const f = ev.target.files[0];
+  if (!f || !py) return;
+  try {
+    await gamaSource();
+    const rows = gamaRows(await f.text());
+    if (!rows.length) throw new Error(L("w pliku nie ma wierszy compat_results", "the file has no compat_results rows"));
+    const m = /compat_results_([0-9a-f]{8})\.csv$/.exec(f.name);
+    await gamaCompare(rows, L(`GAMA: ${rows.length} przebiegów z ${f.name}`, `GAMA: ${rows.length} runs from ${f.name}`), m ? m[1] : null);
+  } catch (e) { $("gProg").textContent = L("Błąd: ", "Error: ") + (e.message || String(e)).split("\n").slice(-2).join(" "); }
+});
+// serwer GAMA (gama-headless -socket): load z run_seed, kroki do end_cycle + 1, odczyt pliku wyników przez GAML
+function gamaConnect(url) {
+  return new Promise((res, rej) => {
+    let ws;
+    try { ws = new WebSocket(url); } catch (e) { rej(e); return; }
+    const q = [];
+    ws.onmessage = (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (/^Simulation/.test(m.type)) return;
+      if (m.type === "ConnectionSuccessful") { res(api); return; }
+      const w = q.shift(); if (w) w(m);
+    };
+    ws.onerror = () => rej(new Error(L(`brak połączenia z GAMA pod ${url}; uruchom GAMA jako serwer (gama-headless -socket 6868)`,
+      `no connection to GAMA at ${url}; start GAMA as a server (gama-headless -socket 6868)`)));
+    ws.onclose = () => { while (q.length) q.shift()({ type: "Closed", content: L("połączenie zamknięte", "connection closed") }); };
+    const api = {
+      cmd: (o) => new Promise((r) => { q.push(r); ws.send(JSON.stringify(o)); }),
+      close: () => ws.close(),
+    };
+  });
+}
+const gErr = (m) => (typeof m.content === "string" ? m.content : (m.content && m.content.message) || m.type).split("\n").filter(Boolean).pop();
+async function gamaServerRun() {
+  const url = $("gUrl").value.trim(), dir = $("gDir").value.trim();
+  try { localStorage.setItem("sipd:gama-url", url); localStorage.setItem("sipd:gama-dir", dir); } catch (e) { /* bez zapamiętywania */ }
+  if (!dir) { $("gProg").textContent = L("Podaj folder z rozpakowanym pakietem.", "Enter the folder with the unpacked package."); return; }
+  GM.stop = false;
+  $("gRun").disabled = true; $("gStop").disabled = false;
+  const rows = [];
+  const t0 = performance.now();
+  try {
+    const { seeds, res } = await gamaBuild(false);
+    const sep = dir.includes("\\") ? "\\" : "/";
+    const path = dir.replace(/[\\/]+$/, "") + sep + res.info.model_file.split("/").join(sep);
+    const end = res.info.end + 1;
+    $("gProg").textContent = L("Łączenie z GAMA…", "Connecting to GAMA…");
+    const g = GM.ws = await gamaConnect(url);
+    for (const [k, seed] of seeds.entries()) {
+      if (GM.stop) break;
+      let m = await g.cmd({ type: "load", model: path, experiment: res.info.experiment, console: false, status: false, dialog: false, runtime: true,
+        parameters: [{ type: "float", name: "run_seed", value: seed }] });
+      if (m.type !== "CommandExecutedSuccessfully") {
+        const msg = gErr(m);
+        throw new Error(/not exist|exist|find|FileNotFound|No such/i.test(msg)
+          ? L(`GAMA nie znalazła ${path}. Pobierz pakiet dla bieżących ustawień i rozpakuj go do tego folderu.`, `GAMA could not find ${path}. Download the package for the current settings and unpack it into this folder.`)
+          : msg);
+      }
+      const id = m.content;
+      let c = 0;
+      while (c < end && !GM.stop) {
+        const n = Math.min(2000, end - c);
+        m = await g.cmd({ type: "step", exp_id: id, nb_step: n, sync: true });
+        if (m.type !== "CommandExecutedSuccessfully") throw new Error(gErr(m));
+        c += n;
+        $("gProg").textContent = `GAMA: seed ${seed} (${k + 1}/${seeds.length}) · ${L("cykl", "cycle")} ${c} · ${((performance.now() - t0) / 1000).toFixed(0)} s`;
+      }
+      if (!GM.stop) {
+        m = await g.cmd({ type: "expression", exp_id: id, expr: `text_file("../${res.info.results}").contents` });
+        if (m.type !== "CommandExecutedSuccessfully") throw new Error(gErr(m));
+        const lines = typeof m.content === "string" ? JSON.parse(m.content) : m.content;
+        const mine = gamaRows(lines.join("\n")).filter((r) => r.seed === seed);
+        if (!mine.length) throw new Error(L(`GAMA nie zapisała wiersza dla seeda ${seed}`, `GAMA wrote no row for seed ${seed}`));
+        rows.push(mine[mine.length - 1]);
+        GM.gama = rows.slice(); renderGama();
+      }
+      await g.cmd({ type: "stop", exp_id: id });
+    }
+    g.close();
+  } catch (e) { $("gProg").textContent = L("Błąd: ", "Error: ") + (e.message || String(e)); }
+  GM.ws = null;
+  $("gRun").disabled = false; $("gStop").disabled = true;
+  if (rows.length) await gamaCompare(rows, L(`GAMA: ${rows.length} przebiegów z serwera`, `GAMA: ${rows.length} runs from the server`) + (GM.stop ? L(" (zatrzymano)", " (stopped)") : ""));
+}
+document.querySelectorAll('input[name="gMode"]').forEach((r) => r.addEventListener("change", gamaModeChanged));
+try {
+  const m = localStorage.getItem("sipd:gama-mode");
+  if (m) document.querySelector(`input[name="gMode"][value="${m}"]`).checked = true;
+  $("gUrl").value = localStorage.getItem("sipd:gama-url") || $("gUrl").value;
+  $("gDir").value = localStorage.getItem("sipd:gama-dir") || "";
+} catch (e) { /* bez zapamiętywania */ }
+gamaModeChanged();
+$("gPkg").onclick = gamaDownload;
+$("gPkg2").onclick = gamaDownload;
+$("gRun").onclick = gamaServerRun;
+$("gStop").onclick = () => { GM.stop = true; BG.stop(); };
+$("gMetric").onchange = renderGama;
+$("gDl").onclick = () => {
+  const keys = ["impl", "seed", ...G_METRICS.map((m) => m.key)];
+  const rows = [...GM.gama.map((r) => Object.assign({}, r, { impl: "gama" })), ...GM.py.map((r) => Object.assign({}, r, { impl: "python" }))];
+  download("gama_python.csv", [keys.join(","), ...rows.map((r) => keys.map((k) => r[k] ?? "").join(","))].join("\n") + "\n");
+};
+document.querySelector('nav.tabs button[data-tab="gama"]').addEventListener("click", gamaCycles);
+UX.disabledHint("gStop", "Działa w trakcie liczenia w GAMA.", "Active while GAMA is computing.");
+UX.disabledHint("gDl", "Najpierw wczytaj albo policz wyniki GAMA.", "Load or compute GAMA results first.");
+I18N.onChange(() => { renderGama(); gamaCycles(); });
+
+// ---------- I, L, H, N: PNG, widok na telefon, samouczek, galeria parków ----------
+UX.a11y({ main: $("main"), tabs: document.querySelector("nav.tabs"), live: [$("messages"), $("mapLive")], labels: [
+  [document.querySelector("aside.params"), "Ustawienia", "Settings"],
+  [$("mapMain"), "Mapa parku: ścieżki, agenci w kolorach charakterów i komórki według wybranej warstwy. Strzałki wybierają agenta.",
+    "Park map: paths, agents coloured by character and cells by the chosen layer. Arrow keys select an agent."],
+  [$("mapMem"), "Pamięć wybranego agenta na mapie. Strzałki wybierają agenta.", "The selected agent's memory on the map. Arrow keys select an agent."],
+  [$("bBoxCanvas"), "Wykres pudełkowy wybranego wyniku w wariantach", "Box plot of the chosen output per variant"],
+  [$("bHeat"), "Mapa ciepła średniej wybranego wyniku dla dwóch parametrów", "Heat map of the mean of the chosen output for two parameters"],
+  [$("vCanvas"), "Wykres pudełkowy wybranego wyniku w parkach", "Box plot of the chosen output per park"],
+  [$("gCanvas"), "Wykres pudełkowy wyniku w GAMA i w Pythonie", "Box plot of the output in GAMA and in Python"],
+] });
+[$("bBoxCanvas"), $("bHeat"), $("vCanvas"), $("gCanvas")].forEach((c) => c.setAttribute("role", "img"));
+UX.pngButtons([...document.querySelectorAll('section[data-panel="sim"] figure.display'), $("cmpPanel"), $("bBox"), $("bHeatBox"), $("vBox"), $("gBox")]);
+const MOB = UX.mobileTabs(document.querySelector('section[data-panel="sim"]'));
+UX.runBar(document.querySelector('section[data-panel="sim"]'), $("btnInit").parentElement, $("status"));
+$("bBoxMetric").onchange = renderBox;
+function startTour(force) {
+  document.querySelector('nav.tabs button[data-tab="sim"]').click();
+  MOB.show("params");
+  UX.tour("sipd:samouczek", [
+    { el: () => document.querySelector(".source"), text: ["Tu wybierasz sieć: gotowy park z biblioteki, park z OSM albo własny GeoJSON. Bez pliku model użyje sieci syntetycznej.", "Choose the network here: a ready park from the library, a park from OSM or your own GeoJSON. Without a file the model uses a synthetic network."] },
+    { el: () => document.querySelector(".cat.basic"), text: ["Najważniejsze parametry. Najedź na nazwę albo kliknij „?”, żeby zobaczyć opis. Resztę pokazuje przycisk pod spodem.", "The key parameters. Hover over a name or click “?” to see its description. The button below shows the rest."] },
+    { el: () => $("btnInit"), text: ["Inicjalizuj tworzy agentów na sieci. Potem Start (spacja) albo Krok (→).", "Initialise places the agents on the network. Then Run (space) or Step (→)."] },
+    { el: () => { MOB.show("results"); return $("mapMain"); }, text: ["Mapa: agenci w kolorach charakterów i komórki według wybranej warstwy. Skala pod mapą objaśnia kolory. Kliknij agenta, żeby zobaczyć jego pamięć.", "The map: agents coloured by character and cells by the chosen layer. The scale below the map explains the colours. Click an agent to see its memory."] },
+    { el: () => $("cmpPanel"), text: ["Porównanie: zapamiętaj przebieg, zmień ustawienia i uruchom ponownie, żeby zobaczyć oba na jednym wykresie.", "Comparison: keep a run, change the settings and run again to see both on one chart."] },
+    { el: () => document.querySelector('nav.tabs button[data-tab="about"]'), text: ["W zakładce O modelu jest opis i gotowe eksperymenty „Co wypróbować”, uruchamiane jednym kliknięciem.", "The About tab has the description and ready experiments under “Things to try”, run with one click."] },
+  ], force);
+}
+$("btnTour").onclick = () => startTour(true);
+let PARK_GAL = null;
+fetch("parki/index.json", { cache: "no-cache" }).then((r) => r.json()).then((d) => {
+  PARKS = d.parks;
+  PARK_GAL = UX.gallery($("parkGallery"), d.parks, "parki/mini/", (name) => {
+    $("parkSel").value = name; $("parkCustomRow").hidden = true; $("btnParkLib").disabled = false;
+    PARK_GAL.mark(name);
+    loadParkLib();
+  });
+}).catch(() => { $("parkGallery").hidden = true; });
+
+// ---------- jak cytować i wersja modelu ----------
+const CITE = "Dziedzic, S., Szarejko, M., & Kamiński, M. (2026). SIPD: Spatial Iterated Prisoner's Dilemma (GAMA model, Python port and browser app) " +
+  "[Software]. https://github.com/SzymonDziedzic98/SIPD";
+function bibtex() {
+  return "@software{sipd,\n  author = {Dziedzic, Szymon and Szarejko, Maciej and Kamiński, Maciej},\n" +
+    "  title = {{SIPD}: Spatial Iterated Prisoner's Dilemma ({GAMA} model, Python port and browser app)},\n" +
+    "  year = {2026},\n  url = {https://github.com/SzymonDziedzic98/SIPD},\n" +
+    "  note = {Model file sipd.py" + (MODEL_HASH ? ", " + MODEL_HASH : "") + "}\n}";
+}
+function renderVersion() {
+  $("citeText").textContent = CITE;
+  $("modelVer").textContent = MODEL_HASH
+    ? L(`Wersja modelu: sipd.py, ${MODEL_HASH} (skrót pliku wczytanego przez tę stronę; ten sam skrót trafia do config.json).`,
+        `Model version: sipd.py, ${MODEL_HASH} (hash of the file loaded by this page; the same hash goes into config.json).`)
+    : "";
+}
+$("btnCite").onclick = () => UX.copy(CITE);
+$("btnBib").onclick = () => UX.copy(bibtex());
+renderVersion();
+
+UX.offline($("offlineNote"));
+boot();
+</script>
+</body>
+</html>
