@@ -11,7 +11,7 @@ This folder adds to the earlier SIPD-D deposit (`../README.md`, `../SIPD-D_resul
 | `SIPD-D_TGIS_scripts_results.tar.gz` | Analysis scripts and their outputs (CSV, MD, figures) for all sections and supplement tables of the manuscript. See the list below. |
 | `SIPD-D_python_v5_10.tar.gz` | Python runs with ten replicates in every scenario (`v5_10/`): per-run and per-cell outputs, unit-of-analysis runs (`g2/`), episode checks, thirty replicates of Staszic Park (`staszica_30/`). |
 | `SIPD-D_gama_v5_10.tar.gz` | GAMA runs with the same seed values (`sipd_d_v5_10/`, raw outputs per run) and the SIPD-D files rebuilt from them (`sipd_d_v5_10_pliki/`), analysed with the same scripts as the Python runs. |
-| `SIPD-D_gama_tgis_v17.part*` | GAMA runs added for the manuscript (2,520 runs: Staszic Park seeds 11 to 30, unit-of-analysis runs in four areas, Morris screening). Split into parts below 95 MB; join with `cat SIPD-D_gama_tgis_v17.part* > SIPD-D_gama_tgis_v17.tar.gz`. |
+| `SIPD-D_gama_tgis_v17.tar.gz` | GAMA runs added for the manuscript (`sipd_d_tgis_v17/`, 2,520 runs: Staszic Park seeds 11 to 30, unit-of-analysis runs in four areas, Morris screening in Grabiszyński Park and Staszic Park), raw outputs per run. |
 
 ## Scripts and outputs (`SIPD-D_TGIS_scripts_results.tar.gz`)
 
