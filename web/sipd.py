@@ -143,6 +143,13 @@ DEFAULTS = {
     "rest_threshold": 0.3,             # poniżej tej energii agent idzie do najbliższej strefy
     "rest_recovery": 0.005,            # odzysk energii na cykl; przy prędkości 2 daje ok. 25% czasu w strefach
     "rest_target": 1.0,                # energia, przy której agent wstaje
+    # --- Moduł 4d: skutki wyczerpania (S, 20.12.2026: kryterium = ruch; bez tego brak ławki nie ma skutków) ---
+    # Poniżej rest_threshold agent zwalnia liniowo do exhaust_speed_min × prędkość przy energii 0 [założenie;
+    # wrażliwość 0,4–1,0]; przy energii ≤ exhaust_leave_energy kończy wizytę i tego dnia nie wraca (tylko 5c).
+    "exhaust_on": False,
+    "exhaust_speed_min": 0.6,
+    "exhaust_leave_on": True,
+    "exhaust_leave_energy": 0.0,
     # --- Profile wieku (Z1, Z2, Z13; działają tylko przy rest_on; wartości domyślne = model bez zmian) ---
     # frail = starsi bez pomocy (ok. 350 m do odpoczynku), aided = z laską lub kulą (ok. 75 m)
     "speed_factor_frail": 1.0,         # mnożnik prędkości frail (literatura: 0,75–0,9)
@@ -534,6 +541,10 @@ GUI_PARAMETERS = [
         ("rest_threshold", "Próg energii: szukaj strefy"),
         ("rest_recovery", "Odzysk energii na cykl"),
         ("rest_target", "Energia: koniec odpoczynku"),
+        ("exhaust_on", "4d: skutki wyczerpania"),
+        ("exhaust_speed_min", "4d: prędkość przy energii 0 (×)"),
+        ("exhaust_leave_on", "4d: wyczerpany kończy wizytę (5c)"),
+        ("exhaust_leave_energy", "4d: próg energii końca wizyty"),
     ]),
     ("Profile wieku (Moduł 4)", [
         ("speed_factor_frail", "Mnożnik prędkości – starsi"),
@@ -1372,6 +1383,9 @@ class Player:
         self.sh_extra_sum = 0
         self.low_energy_cycles = 0    # cykle marszu z energią < rest_threshold (szuka strefy)
         self.zero_energy_cycles = 0   # cykle marszu z energią 0
+        self.exh_mult = 1.0           # Moduł 4d: mnożnik prędkości z wyczerpania (1 = bez zmian)
+        self.exh_out = False          # Moduł 4d: wyczerpany, 5c kończy wizytę w następnym kroku
+        self.exh_leaves = 0           # Moduł 4d: wizyty zakończone wyczerpaniem
         self.park_cycles = 0          # cykle w parku
         self.arrival_energy_sum = 0.0 # suma energii przy wejściach
         self.bench_n = [0, 0, 0, 0]   # Moduł 4c: odpoczynki na ławce pustej / z odstępem / tuż obok obcego / pełnej
@@ -1881,7 +1895,7 @@ class Player:
 
     def reflex_move_on_network(self):
         # goto(target, on: path_network, speed: move_speed) - wzdłuż polilinii krawędzi
-        left = self._advance(self.move_speed)
+        left = self._advance(self.move_speed * self.exh_mult)    # Moduł 4d: zwolnienie (1 = bez zmian)
         if not self.model.p.move_carry_over:
             return
         # reszta dystansu przez węzeł na następną krawędź; stop w celu, wyjściu i strefie odpoczynku
@@ -2122,21 +2136,29 @@ class Player:
             if P.unlimited_games or self.height == 0:
                 self.reflex_do_you_wanna_play()
             return
+        if P.exhaust_on and self.model.rest_next_hop is not None:   # Moduł 4d: tempo wg najsłabszego w grupie
+            ne = self.need_energy()
+            self.exh_mult = 1.0 if ne >= P.rest_threshold else \
+                P.exhaust_speed_min + (1.0 - P.exhaust_speed_min) * ne / P.rest_threshold
         if (self.model.rest_next_hop is not None and self.target_node is not None and not self._at_target()
                 and self.env_stop_left == 0):        # Moduł 9 (R3): w postoju bez zmęczenia
+            ms = self.move_speed * self.exh_mult     # Moduł 4d: zmęczenie na metr, więc wg przebytego dystansu
             if self.model.thermal is not None:       # Moduł 4b (T3): upał i cień odcinka
                 hf = self.model.thermal.heat_factor(self)
                 self.th_walk_cycles += 1
                 self.th_heat_sum += hf
-                self.energy = max(0.0, self.energy - self.fatigue * self.move_speed * hf)
+                self.energy = max(0.0, self.energy - self.fatigue * ms * hf)
             else:
-                self.energy = max(0.0, self.energy - self.fatigue * self.move_speed)
+                self.energy = max(0.0, self.energy - self.fatigue * ms)
             if self.energy < P.rest_threshold:     # niezaspokojona potrzeba odpoczynku
                 self.low_energy_cycles += 1
                 if self.energy == 0.0:
                     self.zero_energy_cycles += 1
             if self.grp_adults or self.grp_children:   # Moduł 7: każdy członek męczy się wg siebie
                 self.model._group_walk_energy(self)
+            if (P.exhaust_on and P.exhaust_leave_on and self.model.visit_rng is not None and not self.wants_exit
+                    and not self.through and self.need_energy() <= P.exhaust_leave_energy):
+                self.exh_out = True                   # Moduł 4d: koniec wizyty w kroku 5c
         if P.real_env and not P.well_mixed and (self.target_node is None or self._at_target()):
             self.reflex_choose_target()
         if P.real_env and not P.well_mixed and self.target_node is not None and not self._at_target():
@@ -2836,6 +2858,10 @@ class Model:
             raise ModelError("arrival_energy: uniform / distance, nie %s" % P.arrival_energy)
         if not (0.0 <= P.arrival_transit_share <= 1.0) or P.arrival_dist_mean < 0 or P.arrival_transit_dist < 0:
             raise ModelError("arrival_transit_share w [0, 1], arrival_dist_mean i arrival_transit_dist >= 0")
+        if P.exhaust_on and not (0.0 < P.exhaust_speed_min <= 1.0 and 0.0 <= P.exhaust_leave_energy < P.rest_threshold):
+            raise ModelError("Moduł 4d: exhaust_speed_min w (0, 1], exhaust_leave_energy w [0, rest_threshold)")
+        if P.exhaust_on and not P.rest_on:
+            self.warnings.append("Moduł 4d (exhaust_on) działa tylko przy rest_on = true - pominięty.")
         if (P.aided_share > 0 or P.speed_factor_frail != 1.0 or P.arrival_energy != "uniform") and not P.rest_on:
             self.warnings.append("Profile wieku działają tylko przy rest_on = true - pominięte.")
         if P.bench_choice_on and not P.rest_on:
@@ -3657,6 +3683,12 @@ class Model:
                     if leave:
                         p.done_today = True
                         st["capped"].add(p.idx)
+                if not leave and p.exh_out:        # Moduł 4d: wyczerpany kończy wizytę i dziś nie wraca
+                    p.exh_out = False
+                    p.exh_leaves += 1
+                    st["exhaust"] = st.get("exhaust", 0) + 1
+                    p.done_today = True
+                    leave = True
                 if not leave:
                     leave = rng.random() < 1.0 - math.exp(-self._visit_mucache(g, self.cycle))
                 if leave and P.visit_pool:         # W-t a: jedna wizyta na dzień
@@ -3813,6 +3845,7 @@ class Model:
     def _bank_enter(self, p):
         P = self.p
         p.in_park = True
+        p.exh_out = False                        # Moduł 4d
         p.visit_no += 1
         self.bank_entries += 1
         if self.dest_hops is not None:           # Moduł 6: wejście losowym wejściem, nowa wizyta
@@ -4316,7 +4349,7 @@ class Model:
             if th is not None and isinstance(q, Player):
                 q.th_walk_cycles += 1
                 q.th_heat_sum += hf
-            q.energy = max(0.0, q.energy - q.fatigue * lead.move_speed * hf)
+            q.energy = max(0.0, q.energy - q.fatigue * (lead.move_speed * lead.exh_mult) * hf)
             if q.energy < P.rest_threshold:
                 q.low_energy_cycles += 1
                 if q.energy == 0.0:
@@ -7989,6 +8022,45 @@ def t_pr_requires_bench_file():
     except ModelError:
         return
     raise AssertionError("pr_on bez rest_zone_file powinno być zablokowane")
+
+
+def t_exhaust_off_is_inert():
+    # Moduł 4d wyłączony: mnożnik 1, brak wyjść z wyczerpania (regresja pełna: skrypt regresja.py w PR)
+    m = _rest_model(frail_share=0.3, fatigue_frail_mean=1.0, end_cycle=300)
+    m.run(300)
+    assert all(p.exh_mult == 1.0 and not p.exh_out and p.exh_leaves == 0 for p in m.players)
+
+
+def t_exhaust_slows_walk_linearly():
+    m = _rest_model(exhaust_on=True, exhaust_speed_min=0.5, rest_zone_count=1)
+    p = next(q for q in m.players if q.group_lead is None and not q.grp_adults and not q.grp_children)
+    P = m.p
+    for e, want in ((1.0, 1.0), (P.rest_threshold, 1.0), (P.rest_threshold / 2, 0.75), (0.0, 0.5)):
+        p.energy, p.resting = e, False
+        p.step()
+        assert abs(p.exh_mult - want) < 1e-12, (e, p.exh_mult)
+
+
+def t_exhaust_rejects_bad_params():
+    for kw in (dict(exhaust_speed_min=0.0), dict(exhaust_speed_min=1.5), dict(exhaust_leave_energy=0.5)):
+        try:
+            _rest_model(exhaust_on=True, **kw)
+        except ModelError:
+            continue
+        raise AssertionError(kw)
+
+
+def t_exhaust_ends_visit_in_5c():
+    # wyczerpany (energia 0) kończy wizytę w kroku 5c i tego dnia nie wraca; bez 4d tego nie ma
+    m = _visit_model(rest_on=True, frail_share=0.5, fatigue_frail_mean=3.0, fatigue_frail_sd=0.0, rest_zone_count=1,
+                     exhaust_on=True, end_cycle=3000, thermal_full_day=False)
+    m.run(3000)
+    left = [p for p in m.visit_units if p.exh_leaves > 0]
+    assert left and sum(st.get("exhaust", 0) for st in m.visit_stat.values()) == sum(p.exh_leaves for p in m.players)
+    off = _visit_model(rest_on=True, frail_share=0.5, fatigue_frail_mean=3.0, fatigue_frail_sd=0.0,
+                       rest_zone_count=1, end_cycle=3000, thermal_full_day=False)
+    off.run(3000)
+    assert all(p.exh_leaves == 0 for p in off.players)
 
 
 TESTS = [(name[2:], fn) for name, fn in sorted(globals().items()) if name.startswith("t_") and callable(fn)]

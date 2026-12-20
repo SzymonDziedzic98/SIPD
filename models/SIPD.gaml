@@ -417,6 +417,12 @@ global {
 	float rest_threshold <- 0.3;           // poniżej tej energii agent idzie do najbliższej strefy
 	float rest_recovery <- 0.005;          // odzysk energii na cykl
 	float rest_target <- 1.0;              // energia, przy której agent wstaje
+	// Moduł 4d: skutki wyczerpania (S, 20.12.2026); poniżej rest_threshold zwolnienie liniowo do exhaust_speed_min
+	// przy energii 0 [założenie]; przy energii <= exhaust_leave_energy koniec wizyty, dziś bez powrotu (tylko 5c)
+	bool exhaust_on <- false;
+	float exhaust_speed_min <- 0.6;
+	bool exhaust_leave_on <- true;
+	float exhaust_leave_energy <- 0.0;
 	// profile wieku (Z1, Z2, Z13; tylko przy rest_on; wartości domyślne = model bez zmian, jak w porcie)
 	// frail = starsi bez pomocy (ok. 350 m do odpoczynku), aided = z laską lub kulą (ok. 75 m)
 	float speed_factor_frail <- 1.0;       // mnożnik prędkości frail (literatura: 0,75–0,9)
@@ -2154,6 +2160,10 @@ global {
 							if !(p in visit_capped) { visit_capped << p; }
 						}
 					}
+					if !leave and p.exh_out {               // Moduł 4d: wyczerpany kończy wizytę i dziś nie wraca
+						ask p { exh_out <- false; exh_leaves <- exh_leaves + 1; done_today <- true; }
+						leave <- true;
+					}
 					if !leave { leave <- flip(1.0 - exp(-visit_mucache(g, cycle))); }
 					if leave and visit_pool != "" { ask p { done_today <- true; } }   // W-t a: jedna wizyta na dzień
 					if leave and visit_social_on and p.visit_tol >= 0 { do visit_social_judge(p, g); }
@@ -2452,6 +2462,9 @@ global {
 
 	// profile wieku i tryby przechodzących: walidacja (jak _check_profile_params w porcie)
 	action check_profile_params {
+		if exhaust_on and !(exhaust_speed_min > 0 and exhaust_speed_min <= 1 and exhaust_leave_energy >= 0 and exhaust_leave_energy < rest_threshold) {
+			error "Moduł 4d: exhaust_speed_min w (0, 1], exhaust_leave_energy w [0, rest_threshold)";
+		}
 		if aided_share < 0 or aided_share > 1 or frail_share + aided_share > 1 {
 			error "frail_share + aided_share musi być w [0, 1]: " + frail_share + " + " + aided_share;
 		}
@@ -3587,6 +3600,9 @@ species player skills: [moving] {
 	int rest_bouts_n <- 0;
 	int low_energy_cycles <- 0;              // cykle marszu z energią < rest_threshold
 	int zero_energy_cycles <- 0;             // cykle marszu z energią 0
+	float exh_mult <- 1.0;                   // Moduł 4d: mnożnik prędkości z wyczerpania (1 = bez zmian)
+	bool exh_out <- false;                   // Moduł 4d: wyczerpany, 5c kończy wizytę w następnym kroku
+	int exh_leaves <- 0;                     // Moduł 4d: wizyty zakończone wyczerpaniem
 	int park_cycles <- 0;
 	float arrival_energy_sum <- 0.0;
 	// Moduł 4b
@@ -3695,6 +3711,7 @@ species player skills: [moving] {
 
 	action bank_enter {
 		in_park <- true;
+		exh_out <- false;                         // Moduł 4d
 		visit_no <- visit_no + 1;
 		bank_entries <- bank_entries + 1;
 		if dest_active {
@@ -3752,7 +3769,7 @@ species player skills: [moving] {
 
 	// Moduł 7: marsz grupy – każdy członek traci energię wg własnego zmęczenia (T3: i własnego k upału)
 	action group_walk_energy {
-		float ms <- move_speed;
+		float ms <- move_speed * exh_mult;        // Moduł 4d
 		loop q over: grp_adults {
 			ask q {
 				current_node <- myself.current_node; target_node <- myself.target_node;
@@ -4148,20 +4165,29 @@ species player skills: [moving] {
 			stop <- true;
 		}
 		if !stop {
+			if exhaust_on and rest_active {              // Moduł 4d: tempo wg najsłabszego w grupie
+				float ne <- need_energy();
+				exh_mult <- ne >= rest_threshold ? 1.0 : exhaust_speed_min + (1.0 - exhaust_speed_min) * ne / rest_threshold;
+			}
 			if rest_active and target_node != nil and !at_target and m9_stop_left = 0 {   // Moduł 9 (R3): w postoju bez zmęczenia
+				float ms <- move_speed * exh_mult;       // Moduł 4d: zmęczenie na metr, więc wg przebytego dystansu
 				if thermal_active {                      // Moduł 4b (T3): upał i cień odcinka
 					float hf <- heat_factor();
 					th_walk_cycles <- th_walk_cycles + 1;
 					th_heat_sum <- th_heat_sum + hf;
-					energy <- max(0.0, energy - fatigue * move_speed * hf);
+					energy <- max(0.0, energy - fatigue * ms * hf);
 				} else {
-					energy <- max(0.0, energy - fatigue * move_speed);
+					energy <- max(0.0, energy - fatigue * ms);
 				}
 				if energy < rest_threshold {             // niezaspokojona potrzeba odpoczynku
 					low_energy_cycles <- low_energy_cycles + 1;
 					if energy = 0.0 { zero_energy_cycles <- zero_energy_cycles + 1; }
 				}
 				if !empty(grp_adults) or !empty(ch_energy) { do group_walk_energy(); }   // Moduł 7
+				if exhaust_on and exhaust_leave_on and visit_active and !wants_exit and !through
+					and need_energy() <= exhaust_leave_energy {
+					exh_out <- true;                     // Moduł 4d: koniec wizyty w kroku 5c
+				}
 			}
 			if real_env and !well_mixed and (target_node = nil or location = target_node) { do choose_target(); }
 			if real_env and !well_mixed and target_node != nil and location != target_node {
@@ -4314,7 +4340,7 @@ species player skills: [moving] {
 	// jak reflex_move_on_network w porcie: move_speed wzdłuż polilinii krawędzi; przy move_carry_over
 	// reszta dystansu przechodzi przez węzeł na następną krawędź (stop w celu, wyjściu i strefie odpoczynku)
 	action move_on_network {
-		float left <- advance(move_speed);
+		float left <- advance(move_speed * exh_mult);   // Moduł 4d: zwolnienie (1 = bez zmian)
 		if move_carry_over {
 			int hops <- 0;
 			loop while: left > 1.0e-9 and at_target and !stop_at_node() and hops < 1000 {
@@ -5048,6 +5074,10 @@ experiment PD type: gui {
 	parameter "Okno pomiaru (cykle)" var: perf_interval min: 1 category: "Diagnostyka";
 	parameter "Eksport odcisku regresyjnego" var: regression_export category: "Diagnostyka";
 	parameter "Cykl odcisku" var: regression_cycle min: 1 category: "Diagnostyka";
+	parameter "Skutki wyczerpania" var: exhaust_on category: "Moduł 4d – wyczerpanie";
+	parameter "Prędkość przy energii 0 (×)" var: exhaust_speed_min category: "Moduł 4d – wyczerpanie";
+	parameter "Wyczerpany kończy wizytę (5c)" var: exhaust_leave_on category: "Moduł 4d – wyczerpanie";
+	parameter "Próg energii końca wizyty" var: exhaust_leave_energy category: "Moduł 4d – wyczerpanie";
 	parameter "Temperatura, słońce i cień" var: thermal_on category: "Moduł 4b – temperatura i ławki";
 	parameter "Plik godzinowy (CSV)" var: thermal_file category: "Moduł 4b – temperatura i ławki";
 	parameter "Scenariusz pogody" var: thermal_scenario among: ["typowy", "pogodny", "upal"] category: "Moduł 4b – temperatura i ławki";
