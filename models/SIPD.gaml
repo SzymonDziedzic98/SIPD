@@ -417,6 +417,15 @@ global {
 	float rest_threshold <- 0.3;           // poniżej tej energii agent idzie do najbliższej strefy
 	float rest_recovery <- 0.005;          // odzysk energii na cykl
 	float rest_target <- 1.0;              // energia, przy której agent wstaje
+	// Moduł 4d: skutki wyczerpania (S, 20.12.2026); poniżej rest_threshold zwolnienie liniowo do exhaust_speed_min
+	// przy energii 0 [założenie]; przy energii <= exhaust_leave_energy koniec wizyty, dziś bez powrotu (tylko 5c),
+	// albo przy exhaust_stand_on odpoczynek na stojąco poza ławką do rest_threshold (S, 21.12.2026)
+	bool exhaust_on <- false;
+	float exhaust_speed_min <- 0.6;
+	bool exhaust_leave_on <- true;
+	float exhaust_leave_energy <- 0.0;
+	bool exhaust_stand_on <- false;          // na stojąco zamiast końca wizyty [założenie]
+	float exhaust_stand_recovery <- 0.5;     // odzysk na stojąco × odzysk na ławce [założenie]
 	// profile wieku (Z1, Z2, Z13; tylko przy rest_on; wartości domyślne = model bez zmian, jak w porcie)
 	// frail = starsi bez pomocy (ok. 350 m do odpoczynku), aided = z laską lub kulą (ok. 75 m)
 	float speed_factor_frail <- 1.0;       // mnożnik prędkości frail (literatura: 0,75–0,9)
@@ -686,6 +695,12 @@ global {
 	float visit_social_a_down <- 0.25;
 	float visit_social_a_up <- 0.25;
 	float visit_social_m_min <- 0.05;
+	// Moduł 5d (scenariusz wielodniowy, S 21.12.2026; domyślnie wyłączony): wizyta z energią (najniższą w grupie)
+	// <= exhaust_leave_energy obniża m5d × (1 − beta); m5d wraca do 1 z połowicznym zanikiem halflife dni.
+	// λ_i i p puli × m5d. Siła i czas trwania BEZ źródła – tylko przegląd wartości. Wymaga 5c i rest_on.
+	bool visit_memory_on <- false;
+	float visit_memory_beta <- 0.3;
+	float visit_memory_halflife <- 7.0;
 	map<string, list<float>> visit_social_cnt <- [];   // profil -> [jednostki, ocenione wizyty, ponad tolerancją, suma udziału]
 	map<string, list<int>> visit_pool_pop <- ["staszica"::[27415, 3716], "poludniowy"::[23056, 4483],
 		"grabiszynski"::[14836, 2899], "szczytnicki"::[22063, 4827], "zachodni"::[24459, 6813]];
@@ -1643,6 +1658,10 @@ global {
 			error "Moduł 5c (visit_mode = agent) wymaga visit_profile_on = true (tabele godzin i miesięcy).";
 		}
 		if visit_social_on and visit_mode != "agent" { error "R5 (visit_social_on) wymaga visit_mode = agent (Moduł 5c)."; }
+		if visit_memory_on and (visit_mode != "agent" or !rest_on) { error "Moduł 5d (visit_memory_on) wymaga visit_mode = agent (5c) i rest_on = true."; }
+		if visit_memory_on and !(visit_memory_beta >= 0 and visit_memory_beta <= 1 and visit_memory_halflife > 0) {
+			error "Moduł 5d: visit_memory_beta w [0, 1], visit_memory_halflife > 0";
+		}
 		bank_active <- true;
 		if real_env and !well_mixed {
 			bank_nodes <- (network_cleanup ? placement_vertices : nodes) where (!empty(nadj[node_idx[each]]));
@@ -1928,7 +1947,7 @@ global {
 			visit_pool_q[key] <- min(1.0, (sn > 0 ? acc / sn : 0.0) / visit_pool_headroom);
 		}
 		list<float> cdf <- visit_pool_cdf[key];
-		if last(cdf) > 0 and flip(visit_pool_q[key] * p.visit_m) {   // R5: × m_i (1 przy wyłączonym)
+		if last(cdf) > 0 and flip(visit_pool_q[key] * p.visit_m * p.mem_m) {   // R5: × m_i, 5d: × m5d_i (1 przy wyłączonych)
 			float u <- rnd(1.0) * last(cdf);
 			int b <- 0;
 			loop while: b < length(cdf) - 1 and cdf[b] <= u { b <- b + 1; }
@@ -2094,6 +2113,7 @@ global {
 		}
 		float lam <- visit_lam0[g] * p.visit_a * f;
 		if p.visit_m != 1.0 { lam <- lam * p.visit_m; }   // R5
+		if p.mem_m != 1.0 { lam <- lam * p.mem_m; }       // Moduł 5d
 		if sex_on and p.sex = "F" { lam <- lam * visit_sex_factor_female; }
 		if env_active and (air_on or noise_visit_beta > 0) { lam <- lam * env_visit_mult(int(visit_time(cyc)) mod 24); }   // Moduł 9: A1, N4
 		return lam;
@@ -2103,6 +2123,10 @@ global {
 		int dd <- visit_day_of(cycle);
 		if dd != visit_day {                       // nowy dzień (przebiegi wielodniowe, W-e)
 			visit_day <- dd;
+			if visit_memory_on {                   // Moduł 5d: m5d wraca do 1 (połowiczny zanik ubytku)
+				float k <- 0.5 ^ (1.0 / visit_memory_halflife);
+				ask visit_units { if mem_m != 1.0 { mem_m <- 1.0 - (1.0 - mem_m) * k; } }
+			}
 			ask visit_units { day_park <- 0; day_walk <- 0; done_today <- false; }
 			if visit_pool != "" {
 				loop p over: visit_units {
@@ -2130,7 +2154,7 @@ global {
 				if !(dest_active and p.wants_exit) {
 					ask p {
 						day_park <- day_park + 1;
-						if !resting { day_walk <- day_walk + 1; }
+						if !resting and !standing { day_walk <- day_walk + 1; }
 					}
 					if visit_social_on and p.visit_tol >= 0 {
 						int rest <- tot - 1 - length(p.grp_adults);
@@ -2153,6 +2177,10 @@ global {
 							ask p { done_today <- true; }
 							if !(p in visit_capped) { visit_capped << p; }
 						}
+					}
+					if !leave and p.exh_out {               // Moduł 4d: wyczerpany kończy wizytę i dziś nie wraca
+						ask p { exh_out <- false; exh_leaves <- exh_leaves + 1; done_today <- true; }
+						leave <- true;
 					}
 					if !leave { leave <- flip(1.0 - exp(-visit_mucache(g, cycle))); }
 					if leave and visit_pool != "" { ask p { done_today <- true; } }   // W-t a: jedna wizyta na dzień
@@ -2452,6 +2480,12 @@ global {
 
 	// profile wieku i tryby przechodzących: walidacja (jak _check_profile_params w porcie)
 	action check_profile_params {
+		if exhaust_on and !(exhaust_speed_min > 0 and exhaust_speed_min <= 1 and exhaust_leave_energy >= 0 and exhaust_leave_energy < rest_threshold) {
+			error "Moduł 4d: exhaust_speed_min w (0, 1], exhaust_leave_energy w [0, rest_threshold)";
+		}
+		if exhaust_on and exhaust_stand_on and !(exhaust_stand_recovery > 0 and exhaust_stand_recovery <= 1) {
+			error "Moduł 4d: exhaust_stand_recovery w (0, 1]";
+		}
 		if aided_share < 0 or aided_share > 1 or frail_share + aided_share > 1 {
 			error "frail_share + aided_share musi być w [0, 1]: " + frail_share + " + " + aided_share;
 		}
@@ -3587,6 +3621,12 @@ species player skills: [moving] {
 	int rest_bouts_n <- 0;
 	int low_energy_cycles <- 0;              // cykle marszu z energią < rest_threshold
 	int zero_energy_cycles <- 0;             // cykle marszu z energią 0
+	float exh_mult <- 1.0;                   // Moduł 4d: mnożnik prędkości z wyczerpania (1 = bez zmian)
+	bool exh_out <- false;                   // Moduł 4d: wyczerpany, 5c kończy wizytę w następnym kroku
+	int exh_leaves <- 0;                     // Moduł 4d: wizyty zakończone wyczerpaniem
+	bool standing <- false;                  // Moduł 4d: odpoczynek na stojąco (poza ławką)
+	int stand_cycles <- 0;                   // Moduł 4d: cykle na stojąco
+	int stand_bouts <- 0;                    // Moduł 4d: liczba postojów
 	int park_cycles <- 0;
 	float arrival_energy_sum <- 0.0;
 	// Moduł 4b
@@ -3651,6 +3691,9 @@ species player skills: [moving] {
 	int visit_no <- 0;
 	float visit_a <- 1.0;                    // Moduł 5c: skłonność a_i
 	float visit_m <- 1.0;                    // R5: mnożnik skłonności z oceny składu
+	float mem_m <- 1.0;                      // Moduł 5d: mnożnik skłonności po wizytach z wyczerpaniem
+	bool mem_exh <- false;                   // Moduł 5d: w tej wizycie energia spadła do progu
+	int mem_hits <- 0;                       // Moduł 5d: wizyty z wyczerpaniem
 	float visit_tol <- -1.0;                 // R5: tolerancja t_i (−1 = niewrażliwy)
 	float soc_sum <- 0.0;                    // R5: suma udziału innych w bieżącej wizycie
 	int soc_n <- 0;
@@ -3686,6 +3729,12 @@ species player skills: [moving] {
 	action bank_leave {
 		in_park <- false;
 		resting <- false;
+		standing <- false;                        // Moduł 4d
+		if mem_exh {                              // Moduł 5d: wizyta z wyczerpaniem obniża skłonność
+			mem_exh <- false;
+			mem_hits <- mem_hits + 1;
+			mem_m <- mem_m * (1.0 - visit_memory_beta);
+		}
 		wants_exit <- false; dwell_left <- 0; goal <- -1; goal_kind <- "";
 		target_node <- nil;
 		path_pts <- [];
@@ -3695,6 +3744,8 @@ species player skills: [moving] {
 
 	action bank_enter {
 		in_park <- true;
+		exh_out <- false;                         // Moduł 4d
+		standing <- false;
 		visit_no <- visit_no + 1;
 		bank_entries <- bank_entries + 1;
 		if dest_active {
@@ -3752,7 +3803,7 @@ species player skills: [moving] {
 
 	// Moduł 7: marsz grupy – każdy członek traci energię wg własnego zmęczenia (T3: i własnego k upału)
 	action group_walk_energy {
-		float ms <- move_speed;
+		float ms <- move_speed * exh_mult;        // Moduł 4d
 		loop q over: grp_adults {
 			ask q {
 				current_node <- myself.current_node; target_node <- myself.target_node;
@@ -4147,21 +4198,42 @@ species player skills: [moving] {
 			if unlimited_games or height = 0 { do try_play(); }
 			stop <- true;
 		}
+		if !stop and standing and stand_step() {     // Moduł 4d: stoi i odpoczywa poza ławką
+			if unlimited_games or height = 0 { do try_play(); }
+			stop <- true;
+		}
 		if !stop {
+			if exhaust_on and rest_active {              // Moduł 4d: tempo wg najsłabszego w grupie
+				float ne <- need_energy();
+				exh_mult <- ne >= rest_threshold ? 1.0 : exhaust_speed_min + (1.0 - exhaust_speed_min) * ne / rest_threshold;
+			}
 			if rest_active and target_node != nil and !at_target and m9_stop_left = 0 {   // Moduł 9 (R3): w postoju bez zmęczenia
+				float ms <- move_speed * exh_mult;       // Moduł 4d: zmęczenie na metr, więc wg przebytego dystansu
 				if thermal_active {                      // Moduł 4b (T3): upał i cień odcinka
 					float hf <- heat_factor();
 					th_walk_cycles <- th_walk_cycles + 1;
 					th_heat_sum <- th_heat_sum + hf;
-					energy <- max(0.0, energy - fatigue * move_speed * hf);
+					energy <- max(0.0, energy - fatigue * ms * hf);
 				} else {
-					energy <- max(0.0, energy - fatigue * move_speed);
+					energy <- max(0.0, energy - fatigue * ms);
 				}
 				if energy < rest_threshold {             // niezaspokojona potrzeba odpoczynku
 					low_energy_cycles <- low_energy_cycles + 1;
 					if energy = 0.0 { zero_energy_cycles <- zero_energy_cycles + 1; }
 				}
 				if !empty(grp_adults) or !empty(ch_energy) { do group_walk_energy(); }   // Moduł 7
+				if visit_memory_on and need_energy() <= exhaust_leave_energy {
+					mem_exh <- true;                     // Moduł 5d: wizyta z wyczerpaniem (liczy się przy wyjściu)
+				}
+				if exhaust_on and exhaust_stand_on {
+					if need_energy() <= exhaust_leave_energy {   // Moduł 4d: staje od następnego cyklu
+						standing <- true;
+						stand_bouts <- stand_bouts + 1;
+					}
+				} else if exhaust_on and exhaust_leave_on and visit_active and !wants_exit and !through
+					and need_energy() <= exhaust_leave_energy {
+					exh_out <- true;                     // Moduł 4d: koniec wizyty w kroku 5c
+				}
 			}
 			if real_env and !well_mixed and (target_node = nil or location = target_node) { do choose_target(); }
 			if real_env and !well_mixed and target_node != nil and location != target_node {
@@ -4176,6 +4248,30 @@ species player skills: [moving] {
 	}
 
 	// Moduł 4: true = agent odpoczywa w tym cyklu (stoi i odzyskuje energię, ale gra z sąsiadami)
+	// Moduł 4d: odpoczynek na stojąco (bez ławki): odzysk × exhaust_stand_recovery do rest_threshold;
+	// w grupie odzyskują wszyscy, rusza, gdy najsłabszy dojdzie do progu; true = stoi w tym cyklu
+	bool stand_step {
+		if need_energy() >= rest_threshold {     // odpoczął wcześniej (np. na ławce): idzie dalej
+			standing <- false;
+			return false;
+		}
+		float rr <- aided ? rest_recovery_aided : (frail ? rest_recovery_frail : -1.0);
+		energy <- min(rest_target, energy + exhaust_stand_recovery * (rr >= 0 ? rr : rest_recovery));
+		stand_cycles <- stand_cycles + 1;
+		loop q over: grp_adults {
+			ask q {
+				float rq <- aided ? rest_recovery_aided : (frail ? rest_recovery_frail : -1.0);
+				energy <- min(rest_target, energy + exhaust_stand_recovery * (rq >= 0 ? rq : rest_recovery));
+				stand_cycles <- stand_cycles + 1;
+			}
+		}
+		if !empty(ch_energy) {
+			loop j from: 0 to: length(ch_energy) - 1 { ch_energy[j] <- min(rest_target, ch_energy[j] + exhaust_stand_recovery * rest_recovery); }
+		}
+		if need_energy() >= rest_threshold { standing <- false; }
+		return true;
+	}
+
 	bool rest_step {
 		bool grp <- !empty(grp_adults) or !empty(ch_energy);
 		if resting {
@@ -4314,7 +4410,7 @@ species player skills: [moving] {
 	// jak reflex_move_on_network w porcie: move_speed wzdłuż polilinii krawędzi; przy move_carry_over
 	// reszta dystansu przechodzi przez węzeł na następną krawędź (stop w celu, wyjściu i strefie odpoczynku)
 	action move_on_network {
-		float left <- advance(move_speed);
+		float left <- advance(move_speed * exh_mult);   // Moduł 4d: zwolnienie (1 = bez zmian)
 		if move_carry_over {
 			int hops <- 0;
 			loop while: left > 1.0e-9 and at_target and !stop_at_node() and hops < 1000 {
@@ -5048,6 +5144,12 @@ experiment PD type: gui {
 	parameter "Okno pomiaru (cykle)" var: perf_interval min: 1 category: "Diagnostyka";
 	parameter "Eksport odcisku regresyjnego" var: regression_export category: "Diagnostyka";
 	parameter "Cykl odcisku" var: regression_cycle min: 1 category: "Diagnostyka";
+	parameter "Skutki wyczerpania" var: exhaust_on category: "Moduł 4d – wyczerpanie";
+	parameter "Prędkość przy energii 0 (×)" var: exhaust_speed_min category: "Moduł 4d – wyczerpanie";
+	parameter "Wyczerpany kończy wizytę (5c)" var: exhaust_leave_on category: "Moduł 4d – wyczerpanie";
+	parameter "Próg energii końca wizyty" var: exhaust_leave_energy category: "Moduł 4d – wyczerpanie";
+	parameter "Odpoczynek na stojąco zamiast końca wizyty" var: exhaust_stand_on category: "Moduł 4d – wyczerpanie";
+	parameter "Odzysk na stojąco (× odzysk na ławce)" var: exhaust_stand_recovery category: "Moduł 4d – wyczerpanie";
 	parameter "Temperatura, słońce i cień" var: thermal_on category: "Moduł 4b – temperatura i ławki";
 	parameter "Plik godzinowy (CSV)" var: thermal_file category: "Moduł 4b – temperatura i ławki";
 	parameter "Scenariusz pogody" var: thermal_scenario among: ["typowy", "pogodny", "upal"] category: "Moduł 4b – temperatura i ławki";
@@ -5081,6 +5183,9 @@ experiment PD type: gui {
 	parameter "R5: atrybut (age / sex)" var: visit_social_attr among: ["age", "sex"] category: "Moduł 5c – decyzja o wyjściu do parku";
 	parameter "R5: średnia tolerancja t" var: visit_social_tol_mu category: "Moduł 5c – decyzja o wyjściu do parku";
 	parameter "R5: spadek skłonności po przekroczeniu" var: visit_social_a_down category: "Moduł 5c – decyzja o wyjściu do parku";
+	parameter "5d: zniechęcenie po wyczerpaniu (wielodniowe)" var: visit_memory_on category: "Moduł 5d – pamięć wizyt (scenariusz)";
+	parameter "5d: spadek skłonności po wyczerpaniu (β)" var: visit_memory_beta category: "Moduł 5d – pamięć wizyt (scenariusz)";
+	parameter "5d: czas połowicznego powrotu (dni)" var: visit_memory_halflife category: "Moduł 5d – pamięć wizyt (scenariusz)";
 	parameter "Długość cyklu (s)" var: cycle_seconds category: "Moduł 4b – temperatura i ławki";
 	parameter "T50: połowa chce cienia (°C)" var: shade_t50 category: "Moduł 4b – temperatura i ławki";
 	parameter "Waga dopasowania cieplnego ławki" var: bench_thermal_w category: "Moduł 4b – temperatura i ławki";
