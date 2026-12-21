@@ -144,12 +144,15 @@ DEFAULTS = {
     "rest_recovery": 0.005,            # odzysk energii na cykl; przy prędkości 2 daje ok. 25% czasu w strefach
     "rest_target": 1.0,                # energia, przy której agent wstaje
     # --- Moduł 4d: skutki wyczerpania (S, 20.12.2026: kryterium = ruch; bez tego brak ławki nie ma skutków) ---
-    # Poniżej rest_threshold agent zwalnia liniowo do exhaust_speed_min × prędkość przy energii 0 [założenie;
-    # wrażliwość 0,4–1,0]; przy energii ≤ exhaust_leave_energy kończy wizytę i tego dnia nie wraca (tylko 5c).
+    # Poniżej rest_threshold agent zwalnia liniowo do exhaust_speed_min × prędkość przy energii 0 [założenie];
+    # przy energii ≤ exhaust_leave_energy kończy wizytę i tego dnia nie wraca (tylko 5c) albo, przy
+    # exhaust_stand_on, staje poza ławką i odpoczywa na stojąco do rest_threshold (wtedy bez końca wizyty).
     "exhaust_on": False,
     "exhaust_speed_min": 0.6,
     "exhaust_leave_on": True,
     "exhaust_leave_energy": 0.0,
+    "exhaust_stand_on": False,         # 4d: odpoczynek na stojąco zamiast końca wizyty [założenie]
+    "exhaust_stand_recovery": 0.5,     # 4d: odzysk na stojąco × odzysk na ławce [założenie]
     # --- Profile wieku (Z1, Z2, Z13; działają tylko przy rest_on; wartości domyślne = model bez zmian) ---
     # frail = starsi bez pomocy (ok. 350 m do odpoczynku), aided = z laską lub kulą (ok. 75 m)
     "speed_factor_frail": 1.0,         # mnożnik prędkości frail (literatura: 0,75–0,9)
@@ -312,6 +315,14 @@ DEFAULTS = {
     "visit_social_a_down": 0.25,        # Picascia a = 0,25
     "visit_social_a_up": 0.25,
     "visit_social_m_min": 0.05,
+    # Moduł 5d (scenariusz wielodniowy, S 21.12.2026; domyślnie wyłączony): wizyta, w której energia (najniższa w grupie)
+    # spadła do exhaust_leave_energy, obniża mnożnik skłonności m5d_i × (1 − beta); m5d_i wraca do 1 z czasem
+    # połowicznego zaniku halflife dni (na początku każdego dnia). λ_i i p puli × m5d_i. Siła i czas trwania BEZ źródła
+    # (literatura: metodyka/MOD-NOT_2026-12-21_r01_mechanizmy-wielodniowe-literatura.md) – tylko przegląd wartości.
+    # Wymaga visit_mode = agent i rest_on.
+    "visit_memory_on": False,
+    "visit_memory_beta": 0.3,
+    "visit_memory_halflife": 7.0,
     # --- Moduł 6: ruch z wejściami i celami (movement_mode = "destinations"; domyślnie wyłączony) ---
     # agent wchodzi wejściem, idzie najkrótszą drogą do kolejnych celów, zostaje w każdym na chwilę,
     # potem idzie do najbliższego wejścia i wychodzi (z bankiem: do banku; bez banku: wraca innym wejściem)
@@ -545,6 +556,8 @@ GUI_PARAMETERS = [
         ("exhaust_speed_min", "4d: prędkość przy energii 0 (×)"),
         ("exhaust_leave_on", "4d: wyczerpany kończy wizytę (5c)"),
         ("exhaust_leave_energy", "4d: próg energii końca wizyty"),
+        ("exhaust_stand_on", "4d: odpoczynek na stojąco zamiast końca wizyty"),
+        ("exhaust_stand_recovery", "4d: odzysk na stojąco (× odzysk na ławce)"),
     ]),
     ("Profile wieku (Moduł 4)", [
         ("speed_factor_frail", "Mnożnik prędkości – starsi"),
@@ -625,6 +638,9 @@ GUI_PARAMETERS = [
         ("visit_social_attr", "R5: atrybut (age / sex)"),
         ("visit_social_tol_mu", "R5: średnia tolerancja t"),
         ("visit_social_a_down", "R5: spadek skłonności po przekroczeniu"),
+        ("visit_memory_on", "5d: zniechęcenie po wyczerpaniu (wielodniowe)"),
+        ("visit_memory_beta", "5d: spadek skłonności po wyczerpaniu (β)"),
+        ("visit_memory_halflife", "5d: czas połowicznego powrotu (dni)"),
     ]),
     ("Moduł 6 – wejścia i cele ruchu", [
         ("movement_mode", "Tryb ruchu (default / destinations)"),
@@ -1386,6 +1402,9 @@ class Player:
         self.exh_mult = 1.0           # Moduł 4d: mnożnik prędkości z wyczerpania (1 = bez zmian)
         self.exh_out = False          # Moduł 4d: wyczerpany, 5c kończy wizytę w następnym kroku
         self.exh_leaves = 0           # Moduł 4d: wizyty zakończone wyczerpaniem
+        self.standing = False         # Moduł 4d: odpoczynek na stojąco (poza ławką)
+        self.stand_cycles = 0         # Moduł 4d: cykle na stojąco
+        self.stand_bouts = 0          # Moduł 4d: liczba postojów
         self.park_cycles = 0          # cykle w parku
         self.arrival_energy_sum = 0.0 # suma energii przy wejściach
         self.bench_n = [0, 0, 0, 0]   # Moduł 4c: odpoczynki na ławce pustej / z odstępem / tuż obok obcego / pełnej
@@ -1422,6 +1441,9 @@ class Player:
         # Moduł 5c (bez wpływu na nic przy visit_mode = pool)
         self.visit_a = 1.0            # skłonność a_i
         self.visit_m = 1.0            # R5: mnożnik skłonności z oceny składu odwiedzających
+        self.mem_m = 1.0              # Moduł 5d: mnożnik skłonności po wizytach z wyczerpaniem
+        self.mem_exh = False          # Moduł 5d: w tej wizycie energia spadła do progu wyczerpania
+        self.mem_hits = 0             # Moduł 5d: liczba wizyt z wyczerpaniem
         self.visit_tol = -1.0         # R5: tolerancja t_i (−1 = jednostka niewrażliwa)
         self.soc_sum = 0.0            # R5: suma udziału „innych” w cyklach bieżącej wizyty
         self.soc_n = 0
@@ -2101,6 +2123,21 @@ class Player:
     def profile(self):
         return "aided" if self.aided else ("frail" if self.frail else "regular")
 
+    def reflex_stand(self):
+        """Moduł 4d: odpoczynek na stojąco (bez ławki): odzysk × exhaust_stand_recovery do rest_threshold;
+        w grupie odzyskują wszyscy, rusza, gdy najsłabszy dojdzie do progu. True = stoi w tym cyklu."""
+        P = self.model.p
+        if self.need_energy() >= P.rest_threshold:   # odpoczął wcześniej (np. na ławce): idzie dalej
+            self.standing = False
+            return False
+        k = P.exhaust_stand_recovery
+        for q in [self] + self.grp_adults + self.grp_children:
+            q.energy = min(P.rest_target, q.energy + k * q.rest_recovery_rate())
+            q.stand_cycles += 1
+        if self.need_energy() >= P.rest_threshold:
+            self.standing = False
+        return True
+
     def reflex_destination(self):
         """Moduł 6: True = agent stoi w celu w tym cyklu (gra z sąsiadami, nie idzie dalej)."""
         m = self.model
@@ -2136,6 +2173,10 @@ class Player:
             if P.unlimited_games or self.height == 0:
                 self.reflex_do_you_wanna_play()
             return
+        if self.standing and self.reflex_stand():  # Moduł 4d: stoi i odpoczywa poza ławką
+            if P.unlimited_games or self.height == 0:
+                self.reflex_do_you_wanna_play()
+            return
         if P.exhaust_on and self.model.rest_next_hop is not None:   # Moduł 4d: tempo wg najsłabszego w grupie
             ne = self.need_energy()
             self.exh_mult = 1.0 if ne >= P.rest_threshold else \
@@ -2156,7 +2197,13 @@ class Player:
                     self.zero_energy_cycles += 1
             if self.grp_adults or self.grp_children:   # Moduł 7: każdy członek męczy się wg siebie
                 self.model._group_walk_energy(self)
-            if (P.exhaust_on and P.exhaust_leave_on and self.model.visit_rng is not None and not self.wants_exit
+            if P.visit_memory_on and self.need_energy() <= P.exhaust_leave_energy:
+                self.mem_exh = True                   # Moduł 5d: wizyta z wyczerpaniem (liczy się przy wyjściu)
+            if P.exhaust_on and P.exhaust_stand_on:
+                if self.need_energy() <= P.exhaust_leave_energy:   # Moduł 4d: staje od następnego cyklu
+                    self.standing = True
+                    self.stand_bouts += 1
+            elif (P.exhaust_on and P.exhaust_leave_on and self.model.visit_rng is not None and not self.wants_exit
                     and not self.through and self.need_energy() <= P.exhaust_leave_energy):
                 self.exh_out = True                   # Moduł 4d: koniec wizyty w kroku 5c
         if P.real_env and not P.well_mixed and (self.target_node is None or self._at_target()):
@@ -2204,6 +2251,8 @@ class Child:
         self.low_energy_cycles = self.zero_energy_cycles = self.park_cycles = 0
         self.arrival_energy_sum = 0.0
         self.arrivals = 0
+        self.standing = False         # Moduł 4d (stoi z liderem)
+        self.stand_cycles = 0
 
     def rest_recovery_rate(self):
         return self.model.p.rest_recovery
@@ -2860,6 +2909,8 @@ class Model:
             raise ModelError("arrival_transit_share w [0, 1], arrival_dist_mean i arrival_transit_dist >= 0")
         if P.exhaust_on and not (0.0 < P.exhaust_speed_min <= 1.0 and 0.0 <= P.exhaust_leave_energy < P.rest_threshold):
             raise ModelError("Moduł 4d: exhaust_speed_min w (0, 1], exhaust_leave_energy w [0, rest_threshold)")
+        if P.exhaust_on and P.exhaust_stand_on and not (0.0 < P.exhaust_stand_recovery <= 1.0):
+            raise ModelError("Moduł 4d: exhaust_stand_recovery w (0, 1]")
         if P.exhaust_on and not P.rest_on:
             self.warnings.append("Moduł 4d (exhaust_on) działa tylko przy rest_on = true - pominięty.")
         if (P.aided_share > 0 or P.speed_factor_frail != 1.0 or P.arrival_energy != "uniform") and not P.rest_on:
@@ -3335,6 +3386,10 @@ class Model:
             raise ModelError("Moduł 5c (visit_mode = agent) wymaga visit_profile_on = true (tabele godzin i miesięcy).")
         if P.visit_social_on and P.visit_mode != "agent":
             raise ModelError("R5 (visit_social_on) wymaga visit_mode = agent (Moduł 5c).")
+        if P.visit_memory_on and (P.visit_mode != "agent" or not P.rest_on):
+            raise ModelError("Moduł 5d (visit_memory_on) wymaga visit_mode = agent (5c) i rest_on = true.")
+        if P.visit_memory_on and not (0.0 <= P.visit_memory_beta <= 1.0 and P.visit_memory_halflife > 0):
+            raise ModelError("Moduł 5d: visit_memory_beta w [0, 1], visit_memory_halflife > 0")
         self.bank_rng = random.Random(zlib.crc32(("bank-%d" % self.seed).encode()))
         if P.real_env and not P.well_mixed:
             comp = self.network.largest_component() if P.network_cleanup else [v for v in self.network.adj
@@ -3626,6 +3681,8 @@ class Model:
         lam = self.visit_lam0[g] * p.visit_a * f
         if p.visit_m != 1.0:                       # R5: mnożnik po ocenie składu (1 przy wyłączonym)
             lam *= p.visit_m
+        if p.mem_m != 1.0:                         # Moduł 5d: zniechęcenie po wyczerpaniu (1 przy wyłączonym)
+            lam *= p.mem_m
         if P.sex_on and p.sex == "F":
             lam *= P.visit_sex_factor_female
         if self.env is not None and (P.air_on or P.noise_visit_beta > 0):   # Moduł 9: A1, N4 (wrażliwość)
@@ -3639,6 +3696,11 @@ class Model:
         day, t = self.visit_clock(self.cycle)
         if day != self.visit_day:                  # nowy dzień (przebiegi wielodniowe, W-e): limity od zera
             self.visit_day = day
+            if P.visit_memory_on:                  # Moduł 5d: m5d_i wraca do 1 (połowiczny zanik ubytku)
+                k = 0.5 ** (1.0 / P.visit_memory_halflife)
+                for p in self.visit_units:
+                    if p.mem_m != 1.0:
+                        p.mem_m = 1.0 - (1.0 - p.mem_m) * k
             for p in self.visit_units:
                 p.day_park = p.day_walk = 0
                 p.done_today = False
@@ -3662,7 +3724,7 @@ class Model:
                 if self.dest_hops is not None and p.wants_exit:
                     continue
                 p.day_park += 1
-                if not p.resting:
+                if not p.resting and not p.standing:
                     p.day_walk += 1
                 if soc is not None and p.visit_tol >= 0:   # R5: udział innych wśród pozostałych obecnych
                     own = 1 + len(p.grp_adults)
@@ -3831,6 +3893,11 @@ class Model:
 
     def _bank_leave(self, p):
         p.in_park = False
+        p.standing = False                       # Moduł 4d
+        if p.mem_exh:                            # Moduł 5d: wizyta z wyczerpaniem obniża skłonność
+            p.mem_exh = False
+            p.mem_hits += 1
+            p.mem_m *= 1.0 - self.p.visit_memory_beta
         p.resting = False
         p.wants_exit, p.dwell_left, p.goal = False, 0, None
         p.target_node = None
@@ -3845,7 +3912,7 @@ class Model:
     def _bank_enter(self, p):
         P = self.p
         p.in_park = True
-        p.exh_out = False                        # Moduł 4d
+        p.exh_out = p.standing = False           # Moduł 4d
         p.visit_no += 1
         self.bank_entries += 1
         if self.dest_hops is not None:           # Moduł 6: wejście losowym wejściem, nowa wizyta
@@ -4605,7 +4672,7 @@ class Model:
             self.visit_pool_cdf[key] = cdf
             self.visit_pool_q[key] = min(1.0, (acc / sum(f_now) if sum(f_now) > 0 else 0.0) / P.visit_pool_headroom)
         cdf, q = self.visit_pool_cdf[key], self.visit_pool_q[key]
-        if cdf[-1] > 0 and rng.random() < q * p.visit_m:   # R5: × m_i (1 przy wyłączonym)
+        if cdf[-1] > 0 and rng.random() < q * p.visit_m * p.mem_m:   # R5: × m_i, 5d: × m5d_i (1 przy wyłączonych)
             u = rng.random() * cdf[-1]
             b = next(i for i, x in enumerate(cdf) if x > u)
             p.visit_entry = b * 40 + int(rng.random() * 40)
@@ -8061,6 +8128,69 @@ def t_exhaust_ends_visit_in_5c():
                        rest_zone_count=1, end_cycle=3000, thermal_full_day=False)
     off.run(3000)
     assert all(p.exh_leaves == 0 for p in off.players)
+
+
+
+def t_exhaust_stand_recovers_without_leaving():
+    # 4d na stojąco: wyczerpany staje, odzyskuje × exhaust_stand_recovery do rest_threshold, nie kończy wizyty
+    kw = dict(rest_on=True, frail_share=0.5, fatigue_frail_mean=3.0, fatigue_frail_sd=0.0, rest_zone_count=1,
+              exhaust_on=True, exhaust_stand_on=True, end_cycle=3000, thermal_full_day=False)
+    m = _visit_model(**kw)
+    m.run(3000)
+    assert sum(p.stand_bouts for p in m.players) > 0
+    assert all(p.exh_leaves == 0 for p in m.players)
+    p = next(q for q in m.players if q.group_lead is None and not q.grp_adults and not q.grp_children
+             and q.in_park and not q.wants_exit and q.dwell_left == 0)
+    p.energy, p.standing, p.resting = 0.0, True, False
+    r = m.p.exhaust_stand_recovery * p.rest_recovery_rate()
+    p.step()
+    assert abs(p.energy - r) < 1e-12 and p.standing
+    p.energy = m.p.rest_threshold - r / 2
+    p.step()
+    assert not p.standing
+
+
+def t_exhaust_stand_rejects_bad_recovery():
+    for v in (0.0, 1.5):
+        try:
+            _rest_model(exhaust_on=True, exhaust_stand_on=True, exhaust_stand_recovery=v)
+        except ModelError:
+            continue
+        raise AssertionError(v)
+
+
+
+
+def t_visit_memory_discourages_after_exhaustion():
+    # 5d: wizyta z wyczerpaniem → m5d × (1 − β) przy wyjściu; nowy dzień: ubytek × 0,5^(1/h); λ × m5d
+    kw = dict(rest_on=True, frail_share=0.5, fatigue_frail_mean=3.0, fatigue_frail_sd=0.0, rest_zone_count=1,
+              exhaust_on=True, end_cycle=3000, thermal_full_day=False, visit_memory_on=True,
+              visit_memory_beta=0.5, visit_memory_halflife=2.0)
+    m = _visit_model(**kw)
+    m.run(3000)
+    hit = [p for p in m.visit_units if p.mem_hits > 0]
+    assert hit and all(abs(p.mem_m - 0.5 ** p.mem_hits) < 1e-12 for p in hit if m.visit_day == 0)
+    p = hit[0]
+    g = m.visit_profile(p)
+    lam = m._visit_lambda(p, g, m.cycle)
+    m5, p.mem_m = p.mem_m, 1.0
+    assert abs(m._visit_lambda(p, g, m.cycle) * m5 - lam) < 1e-15
+    p.mem_m = 0.5
+    m.visit_day = -1                       # wymuś nowy dzień w następnym kroku 5c
+    m._reflex_visit_agents()
+    assert abs(p.mem_m - (1.0 - 0.5 * 0.5 ** 0.5)) < 1e-12
+    off = _visit_model(**dict(kw, visit_memory_on=False))
+    off.run(3000)
+    assert all(q.mem_m == 1.0 and q.mem_hits == 0 for q in off.players)
+
+
+def t_visit_memory_rejects_bad_config():
+    for kw in (dict(visit_memory_beta=1.5), dict(visit_memory_halflife=0.0), dict(rest_on=False)):
+        try:
+            _visit_model(**dict(dict(rest_on=True, visit_memory_on=True), **kw))
+        except ModelError:
+            continue
+        raise AssertionError(kw)
 
 
 TESTS = [(name[2:], fn) for name, fn in sorted(globals().items()) if name.startswith("t_") and callable(fn)]
