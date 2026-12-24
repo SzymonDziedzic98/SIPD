@@ -5,8 +5,8 @@ wartości zmiennych globalnych, nazwy plików sieci i wyników, zmienną run_see
 eksperymentów z repozytorium. Każda podmiana jest liczona; brak trafienia przerywa budowę.
 
 Układ współrzędnych jak w narzędziach przeliczenia (eksport_park.py, siec/syn*.shp): metry z przesunięciem OFF;
-sieć z GeoJSON: X = x + OFF, Y = OFF + H - y (GAMA odwraca oś y, więc dostaje te same x, y co port);
-sieć syntetyczna: X = x + OFF, Y = y + OFF (jak siec/syn*.shp użyte w przeliczeniu)."""
+X = x + OFF, Y = OFF + H - y (GAMA odwraca oś y, więc dostaje te same x, y co port). Do 24.12.2026 sieć syntetyczna
+szła jako Y = y + OFF, czyli jako lustrzane odbicie sieci portu (jak siec/syn*.shp z przeliczenia)."""
 import hashlib, io, json, re, struct, zipfile
 
 PRJ = ('PROJCS["ETRS89 / Poland CS92",GEOGCS["ETRS89",DATUM["European_Terrestrial_Reference_System_1989",'
@@ -108,18 +108,44 @@ def _shp(shape_type, items):
     return header(pos) + b"".join(recs), header(100 + 8 * len(offs)) + b"".join(struct.pack(">2i", o, n) for o, n in offs)
 
 
-def _dbf(layers):
-    """Pole tekstowe layer (GAML czyta je w pliku wejść)."""
-    n = len(layers)
-    head = struct.pack("<B3BIHH20x", 3, 126, 1, 1, n, 32 + 32 + 1, 1 + 16)
+def _dbf(layers, attrs=None):
+    """Pole tekstowe layer (GAML czyta je w pliku wejść) i pola liczbowe attrs {nazwa: lista}; brak wartości = -1.
+    Nazwy pól ucięte do 10 znaków (granica formatu), GAML zna obie postaci."""
+    n, attrs = len(layers), attrs or {}
+    head = struct.pack("<B3BIHH20x", 3, 126, 1, 1, n, 32 + 32 * (1 + len(attrs)) + 1, 1 + 16 + 20 * len(attrs))
     field = b"layer".ljust(11, b"\0") + b"C" + b"\0" * 4 + bytes([16, 0]) + b"\0" * 14
-    rows = b"".join(b" " + l.encode()[:16].ljust(16) for l in layers)
+    for k in attrs:
+        field += k.encode()[:10].ljust(11, b"\0") + b"N" + b"\0" * 4 + bytes([20, 10]) + b"\0" * 14
+    rows = b"".join(b" " + l.encode()[:16].ljust(16)
+                    + b"".join(b"%20.10f" % (-1.0 if v[i] is None else float(v[i])) for v in attrs.values())
+                    for i, l in enumerate(layers))
     return head + field + b"\r" + rows + b"\x1a"
 
 
-def _layer(base, shape_type, items, layer):
+def _layer(base, shape_type, items, layer, attrs=None):
     shp, shx = _shp(shape_type, items)
-    return {base + ".shp": shp, base + ".shx": shx, base + ".dbf": _dbf([layer] * len(items)), base + ".prj": PRJ.encode()}
+    return {base + ".shp": shp, base + ".shx": shx, base + ".dbf": _dbf([layer] * len(items), attrs), base + ".prj": PRJ.encode()}
+
+
+EDGE_ATTRS = ("shade", "shade_leafless", "noise_db", "att_stop_n")
+BENCH_ATTRS = ("sun_summer", "sun_spring", "noise_db", "att_water", "att_fountain", "att_view", "att_artwork", "att_playground", "pr")
+
+
+def _edge_attrs(net, keys):
+    """Pola linii sieci dla krawędzi (a, b), a < b, dopasowane jak w ThermalEnv i EnvMod portu."""
+    index = {(round(x, 6), round(y, 6)): i for i, (x, y) in enumerate(net.vertices)}
+    vals = {k: {} for k in EDGE_ATTRS}
+    for pl, pr in zip(net.polylines, getattr(net, "line_props", None) or []):
+        a, b = (index.get((round(q[0], 6), round(q[1], 6))) for q in (pl[0], pl[-1]))
+        if a is None or b is None or a == b:
+            continue
+        for k in EDGE_ATTRS:
+            if pr.get(k) is not None:
+                vals[k][(min(a, b), max(a, b))] = pr[k]
+    out = {k: [v.get(e) for e in keys] for k, v in vals.items() if v}
+    if "att_stop_n" in out:                                 # w GAML liczba całkowita, 0 = brak
+        out["att_stop_n"] = [x or 0 for x in out["att_stop_n"]]
+    return out
 
 
 def _features(text):
@@ -131,6 +157,13 @@ def _features(text):
         if g:
             out.append(((ft.get("properties") or {}).get("layer"), g))
     return out
+
+
+def _props(text):
+    data = json.loads(text)
+    feats = data.get("features", []) if data.get("type") == "FeatureCollection" else [data]
+    return [(ft.get("properties") or {}) if ft.get("type") == "Feature" else {} for ft in feats
+            if (ft.get("geometry") if ft.get("type") == "Feature" else ft)]
 
 
 def _centroid(c):
@@ -156,11 +189,16 @@ def geometry(sipd, p, geo, read):
         loc = lambda q: (q[0] + OFF, OFF + H - q[1])
     else:
         net = sipd.PathNetwork.synthetic(n=P.synthetic_grid, spacing=P.synthetic_spacing)
-        loc = lambda q: (q[0] + OFF, q[1] + OFF)
+        H = net.height
+        loc = lambda q: (q[0] + OFF, OFF + H - q[1])
     tr = lambda x, y: loc(net.to_local(x, y))
-    lines = [[[loc(q) for q in pl]] for a in net.adj for b, pl in net.adj[a].items() if a < b]
-    out = _layer("@NET@", 3, lines, "roads")
+    keys = [(a, b) for a in net.adj for b in net.adj[a] if a < b]
+    lines = [[[loc(q) for q in net.adj[a][b]]] for a, b in keys]
+    out = _layer("@NET@", 3, lines, "roads", _edge_attrs(net, keys))
     files, info = {}, {"edges": len(lines), "nodes": sum(1 for v in net.adj if net.adj[v]), "source": "geojson" if geo else "synthetic"}
+    if geo is None:                                         # świat portu jest szerszy niż obwiednia węzłów
+        out.update(_layer("@BND@", 3, [[[loc((0.0, 0.0)), loc((net.width, net.height))]]], "boundary"))
+        files["boundary_file"] = "@BND@.shp"
     if P.entrance_file and geo is not None:
         fs = _features(read(P.entrance_file))
         pts = [tr(*g["coordinates"][:2]) for lay, g in fs if g["type"] == "Point" and lay not in ("roads", "obstacles", "boundary", "bypass")]
@@ -180,9 +218,11 @@ def geometry(sipd, p, geo, read):
     for key, tag in (("rest_zone_file", "@REST@"), ("dest_file", "@DEST@")):
         f = getattr(P, key)
         if f and geo is not None:
-            pts = [tr(*_centroid(g["coordinates"])) for lay, g in _features(read(f)) if lay not in ("roads", "obstacles", "boundary")]
+            fs = [(g, pr) for (lay, g), pr in zip(_features(read(f)), _props(read(f))) if lay not in ("roads", "obstacles", "boundary")]
+            pts = [tr(*_centroid(g["coordinates"])) for g, _pr in fs]
             if pts:
-                out.update(_layer(tag, 1, pts, "points"))
+                at = {k: [pr.get(k) for _g, pr in fs] for k in BENCH_ATTRS if any(pr.get(k) is not None for _g, pr in fs)}
+                out.update(_layer(tag, 1, pts, "points", at))
                 files[key] = tag + ".shp"
                 info[key] = len(pts)
     return out, files, info
@@ -194,7 +234,7 @@ def build(sipd, p, geo, gaml_src, read):
     shp, files, ginfo = geometry(sipd, p, geo, read)
     gaml, report = gaml_copy(gaml_src, p, "@NET@.shp", files, "@H@")
     h = hashlib.sha256(gaml.encode() + b"".join(k.encode() + shp[k] for k in sorted(shp))).hexdigest()[:8]
-    names = {"@NET@": "siec_" + h, "@ENT@": "wejscia_" + h, "@BYP@": "obejscie_" + h, "@REST@": "strefy_" + h, "@DEST@": "cele_" + h,
+    names = {"@NET@": "siec_" + h, "@ENT@": "wejscia_" + h, "@BYP@": "obejscie_" + h, "@BND@": "granica_" + h, "@REST@": "strefy_" + h, "@DEST@": "cele_" + h,
              "@H@": h}
     for a, b in names.items():
         gaml = gaml.replace(a, b)

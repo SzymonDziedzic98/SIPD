@@ -10,11 +10,14 @@ model PD
 global {
 	/** Insert the global definitions, variables and actions here */
 	string network_file <- "../includes/gis/drogi.geojson";   // sieć ścieżek (też pliki z QGIS; później labirynt)
-	file park_boundary_shapefile <- file(network_file);
+	// granica świata (obwiednia); "" = obwiednia sieci. Sieć syntetyczna portu ma świat szerszy niż węzły (pakiet daje plik)
+	string boundary_file <- "";
+	file park_boundary_shapefile <- file(boundary_file = "" ? network_file : boundary_file);
 	file park_paths_shapefile <- file(network_file);
 	graph path_network;
 
 	bool real_env <- true;
+	bool port_wander <- true;              // ruch bez sieci jak w porcie; false = wander z GAMA (do 24.12.2026)
 	bool unlimited_games <- false;
 
 	bool show_social_links <- true;
@@ -84,7 +87,7 @@ global {
 	int perf_interval <- 100;
 	float perf_last_time <- 0.0;
 
-	int vision_radius <- 10;   // rdzeń zgodności 30 m (Fotios, Yang i Uttley 2015, s. 558–560)
+	float vision_radius <- 10.0;   // rdzeń zgodności 30 m (Fotios, Yang i Uttley 2015, s. 558–560)
 	int world_size <- 10;
 
 	geometry shape <- real_env ? envelope(park_boundary_shapefile) : square(world_size);
@@ -131,6 +134,12 @@ global {
 	float share_exceeding_dunbar {
 		if empty(player) or dunbar_limit <= 0 { return 0.0; }
 		return length(player where (each.distinct_partners_in_window() > dunbar_limit)) / length(player);
+	}
+
+	// Moduł 7: pierwszy refleks global = koniec poprzedniego cyklu: członkowie grup tam, gdzie lider (jak w porcie).
+	// W trakcie cyklu członek dołącza dopiero we własnym kroku, więc inni widzą go do tego czasu w starym miejscu
+	reflex group_sync when: group_active and group_sync_cycle_end {
+		loop lead over: group_leads { ask lead { do group_push(); } }
 	}
 
 	reflex track_forgets {
@@ -457,6 +466,7 @@ global {
 	// odwiedzający (bez przechodzących) dzieleni na jednostki 1–5 osób; lider decyduje o ruchu, reszta idzie
 	// z nim; dzieci (dane lidera, nie agenci) ponad compat_N, nie grają; członkowie nie grają ze sobą
 	bool group_on <- false;
+	bool group_sync_cycle_end <- true;     // członkowie dołączają do lidera na końcu cyklu (port); false = GAML do 24.12.2026
 	// udział jednostek 1..5 osób (sekcja C3, 12.12): Pérez-Tejera i in. 2018, Whyte 1980, Moussaïd i in. 2010;
 	// poprzedni wektor "0.34,0.30,0.18,0.12,0.06" jako wariant wrażliwości
 	string group_size_shares <- "0.45,0.35,0.10,0.06,0.04";
@@ -609,6 +619,7 @@ global {
 	// --- Moduł 5: bank odwiedzających (rotacja; domyślnie wyłączony; jak _setup_bank w porcie) ---
 	// compat_N = cała pula; w parku średnio bank_present_share z nich, reszta czeka w banku z pełną pamięcią
 	bool bank_on <- false;
+	bool bank_before_players <- true;      // kolejność jak w porcie; false = GAML do 24.12.2026 (rotacja po ruchu graczy)
 	float bank_present_share <- 0.25;
 	int bank_mean_stay <- 1000;            // średnia długość wizyty (cykle, rozkład geometryczny)
 	// Moduł 5b: udział w parku zmienny w ciągu dnia i roku (wymaga bank_on; zegar jak w Module 4b)
@@ -794,6 +805,7 @@ global {
 	action setup_network {
 		ask path_segment { do die; }
 		create path_segment from: park_paths_shapefile;
+		ask path_segment where (each.shade_leafless < 0 and each.shade_leaf >= 0) { shade_leafless <- shade_leaf; }
 		if network_cleanup {
 			ask path_segment where (first(each.shape.points) = last(each.shape.points)) { do die; }
 		}
@@ -1101,6 +1113,13 @@ global {
 		}
 	}
 
+	// pole liczbowe ławki z pliku; -1 = brak (wartości ujemne w pliku też znaczą brak). SHP ucina nazwy pól do 10 znaków
+	float point_attr(geometry gg, string nm) {
+		if (gg get nm) != nil { return float(gg get nm); }
+		string sn <- length(nm) > 10 ? copy_between(nm, 0, 10) : nm;
+		return (gg get sn) != nil ? float(gg get sn) : -1.0;
+	}
+
 	// Moduł 4b: dane godzinowe, słońce przy strefach, cień odcinków, progi T50 agentów (jak ThermalEnv.__init__)
 	action setup_thermal {
 		if !rest_on { error "Moduł 4b (thermal_on) wymaga rest_on = true (energia i strefy odpoczynku)."; }
@@ -1130,10 +1149,10 @@ global {
 			list<point> pool <- network_cleanup ? placement_vertices : nodes;
 			loop g over: file(rest_zone_file).contents {
 				geometry gg <- geometry(g);
-				if (gg get "sun_summer") != nil {
+				if point_attr(gg, "sun_summer") >= 0 {
 					int v <- node_idx[pool closest_to gg.location];
-					float ss <- float(gg get "sun_summer");
-					float sp <- (gg get "sun_spring") != nil ? float(gg get "sun_spring") : ss;
+					float ss <- point_attr(gg, "sun_summer");
+					float sp <- point_attr(gg, "sun_spring") >= 0 ? point_attr(gg, "sun_spring") : ss;
 					list<float> a <- acc contains_key v ? acc[v] : [0.0, 0.0, 0.0];
 					acc[v] <- [a[0] + ss, a[1] + sp, a[2] + 1];
 				}
@@ -1202,11 +1221,11 @@ global {
 			loop g over: file(rest_zone_file).contents {
 				geometry gg <- geometry(g);
 				int v <- node_idx[pool closest_to gg.location];
-				float L <- (gg get "noise_db") != nil ? float(gg get "noise_db") : noise_default_db;
+				float L <- point_attr(gg, "noise_db") >= 0 ? point_attr(gg, "noise_db") : noise_default_db;
 				list<float> a <- acc contains_key v ? acc[v] : [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 				list<string> tt <- ["att_water", "att_fountain", "att_view", "att_artwork", "att_playground"];
 				list<float> b <- [a[0] + L, a[1] + 1];
-				loop k from: 0 to: 4 { b <+ a[k + 2] + ((gg get tt[k]) != nil ? float(gg get tt[k]) : 0.0); }
+				loop k from: 0 to: 4 { b <+ a[k + 2] + max(0.0, point_attr(gg, tt[k])); }
 				acc[v] <- b;
 			}
 			loop v over: acc.keys {
@@ -1279,7 +1298,7 @@ global {
 			geometry gg <- geometry(g);
 			int v <- node_idx[pool closest_to gg.location];
 			float x <- pr_default;
-			if (gg get "pr") != nil { x <- float(gg get "pr"); any_pr <- true; }
+			if point_attr(gg, "pr") >= 0 { x <- point_attr(gg, "pr"); any_pr <- true; }
 			list<float> a <- acc contains_key v ? acc[v] : [0.0, 0.0];
 			acc[v] <- [a[0] + x, a[1] + 1];
 		}
@@ -1683,6 +1702,7 @@ global {
 			}
 		} else {
 			int k <- round(bank_present_share * length(player));
+			if k mod 2 = 1 and k - bank_present_share * length(player) = 0.5 { k <- k - 1; }   // połówki do parzystej, jak round w Pythonie
 			present <- k among list(player);
 		}
 		ask player {
@@ -3201,6 +3221,12 @@ global {
 		perf_last_time <- now;
 	}
 
+	// Moduł 5: ostatni refleks global, czyli po eksportach, a przed graczami (jak w porcie). Na gry i nieład nie wpływa,
+	// więc jego miejsce względem gatunków environment_cell i game nie ma znaczenia
+	reflex bank_rotate when: bank_active and bank_before_players {
+		do visitor_bank_step();
+	}
+
 	string pair_key(player a, player b) {
 		return (a.name < b.name) ? (a.name + "|" + b.name) : (b.name + "|" + a.name);
 	}
@@ -3381,6 +3407,7 @@ grid environment_cell width: grid_cols height: grid_rows neighbors: 8 {
 species path_segment {
 	float shade <- -1.0;                     // Moduł 4b: udział cienia odcinka z pliku sieci (-1 = brak pola)
 	float shade_leafless <- -1.0;
+	float shade_leaf <- -1.0;                // to samo z SHP (nazwa pola w DBF ma najwyżej 10 znaków)
 	float noise_db <- -1.0;                  // Moduł 9: LDWN odcinka (-1 = brak pola)
 	int att_stop_n <- 0;                     // Moduł 9 (R3): atraktory <= 10 m od odcinka
 	aspect default {
@@ -3570,9 +3597,10 @@ species game{
 	}
 }
 
-// Moduł 5: rotacja odwiedzających po grach, przed graczami (kolejność jak Model.step w porcie)
+// Moduł 5: GAMA uruchamia ten gatunek po graczach mimo kolejności w pliku, więc rotację robi teraz refleks
+// bank_rotate w global (przed graczami, jak Model.step w porcie); gatunek tylko dla bank_before_players = false
 species bank_keeper {
-	reflex rotate {
+	reflex rotate when: !bank_before_players {
 		ask world { do visitor_bank_step(); }
 	}
 }
@@ -3581,6 +3609,7 @@ species player skills: [moving] {
 
 	int height <- 0;
 	float score <- 0.0;
+	float wander_heading <- -999.0;          // kierunek ruchu bez sieci (port_wander)
 	float for_chart -> nb_games > 0 ? (score / nb_games * 1000) : 0.0;
 	list<player> known_others;               // LRU: najdawniej widziany na początku
 	map<player, int> last_met_cycle;         // tylko metryka okna - nie jest pamięcią strategii
@@ -4240,11 +4269,27 @@ species player skills: [moving] {
 				if m9_stop_left > 0 { m9_stop_left <- m9_stop_left - 1; }   // Moduł 9 (R3): stoi przy atraktorze
 				else { do move_on_network(); }
 			}
-			if !real_env and !well_mixed { do wander(amplitude: 90.0); }
+			if !real_env and !well_mixed {
+				if port_wander { do wander_step(); } else { do wander(amplitude: 90.0); }
+			}
 			if !unlimited_games { do height_decay(); }
 			if unlimited_games or height = 0 { do try_play(); }
 		}
-		if !empty(grp_adults) { do group_push(); }   // Moduł 7: członkowie na końcu kroku tam, gdzie lider
+		if !group_sync_cycle_end and !empty(grp_adults) { do group_push(); }   // Moduł 7: do 24.12.2026 zaraz po kroku lidera
+	}
+
+	// ruch w świecie bez sieci (real_env = false), jak reflex_wander w porcie: przy brzegu nowy losowy kierunek
+	action wander_step {
+		if wander_heading < -900.0 { wander_heading <- heading; }   // heading z GAMA zmienia się przy ustawianiu location
+		wander_heading <- wander_heading + rnd(-45.0, 45.0);
+		float wx <- location.x + cos(wander_heading);              // 1 m na cykl, jak speed w porcie
+		float wy <- location.y + sin(wander_heading);
+		if wx < 0 or wx > world.shape.width or wy < 0 or wy > world.shape.height {
+			wander_heading <- rnd(0.0, 360.0);
+			wx <- min(max(wx, 0.0), world.shape.width);
+			wy <- min(max(wy, 0.0), world.shape.height);
+		}
+		location <- {wx, wy};
 	}
 
 	// Moduł 4: true = agent odpoczywa w tym cyklu (stoi i odzyskuje energię, ale gra z sąsiadami)
