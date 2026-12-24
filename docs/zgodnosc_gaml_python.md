@@ -31,6 +31,8 @@ rdzenia, 1000 cykli, wszystkie gry identyczne. Kolejność gatunków w GAMA nie 
 - Remisy: agenci idący z jednego węzła są od siebie o wielokrotność kroku, więc odległość bywa równa promieniowi co do
   zaokrąglenia, a dwie strefy bywają równie daleko w sieci symetrycznej. Wtedy wynik zależy od ostatniej cyfry i kod może
   wybrać inaczej. Test używa promienia 10,37 m i sieci bez symetrii.
-- Moduły 8 i R5 z niedomyślnymi mnożnikami, obejście parku (`bypass_on`), wejścia z pliku i przebiegi wielodniowe (5d) nie były
+- Moduły 8 i R5 z niedomyślnymi mnożnikami, przebiegi wielodniowe (5d) nie były
   sprawdzane tym testem.
 - Kilka symulacji naraz w jednej JVM (GAMA 2025.6.4) gubi argumenty akcji; uruchamiać z `-hpc 1`, kilka JVM obok siebie.
+- Obejście parku (`bypass_on`) i wejścia z pliku nie są w tym skrypcie. Sprawdził je osobny test ustawień HW6 tą samą metodą
+  (24.12.2026, parki Staszica, Południowy i Szczytnicki, do 9000 cykli): przebiegi identyczne.

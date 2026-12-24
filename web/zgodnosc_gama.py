@@ -347,6 +347,8 @@ def compare_row(m, d, h):
 
 
 def compare(m, st, games, pos):
+    if games and all(v.strip() == "nil" for v in games[-1]):       # wiersz urwany przy zatrzymaniu symulacji
+        games = games[:-1]
     games = [g for g in games if int(g[1]) <= m.p.end_cycle]     # GAMA bywa zatrzymana w trakcie następnego cyklu
     n = min(len(games), len(m.game_log))
     bad = next((i for i in range(n) if not all(same(x, y, 1e-6) for x, y in zip(games[i], m.game_log[i]))), None)
