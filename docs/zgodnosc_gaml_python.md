@@ -11,6 +11,7 @@ i energia na końcu, liczba losowań i wszystkie kolumny compat_results.csv poza
 | Różnica | Skutek | Poprawka (dawne zachowanie) |
 |---|---|---|
 | Moduł 5: GAMA uruchamiała `bank_keeper` po graczach, port przed nimi | wejścia i wyjścia przesunięte o ruch jednego cyklu | `bank_before_players` (false) |
+| Wybite okna: GAMA wygaszała nieład w komórkach po graczach, port przed nimi | co dziesiąty cykl gracze widzieli nieład o jedno wygaszenie wyższy | `decay_before_players` (false) |
 | Moduł 7: członkowie grupy dołączali do lidera zaraz po jego kroku, w porcie na końcu cyklu | inni gracze widzieli członka o krok wcześniej w nowym miejscu | `group_sync_cycle_end` (false) |
 | Świat bez sieci: `wander` z GAMA zamiast reguły portu | inny ruch przy brzegu i inny rozkład skrętów | `port_wander` (false) |
 | `vision_radius` typu int | promień ułamkowy był zaokrąglany (30 bez zmian; w CSV jest teraz „30.0”) | brak przełącznika |
@@ -20,6 +21,10 @@ i energia na końcu, liczba losowań i wszystkie kolumny compat_results.csv poza
 
 Rdzeń (dobrze wymieszana populacja, spacer po sieci, imitacja Fermiego, limit Dunbara, pokrewieństwo, warianty sieci)
 był zgodny przed zmianami: stary i nowy GAML dają przy tym samym seedzie te same wyniki (4 ustawienia po 1500 cykli).
+
+Wersje artykułu Cities (GAML d2d8576 = PD.gaml a7663d9, port v1.0-ceus 98a762f) sprawdzone tym samym testem: 6 ustawień
+rdzenia, 1000 cykli, wszystkie gry identyczne. Kolejność gatunków w GAMA nie odpowiada kolejności w pliku: siatka i
+`bank_keeper` działają po graczach. Nowy krok, który ma działać przed graczami, trzeba pisać jako refleks global.
 
 ## Czego test nie obejmuje
 - Losowania są wspólne tylko w kopii testowej. Zwykłe przebiegi mają różne generatory, więc porównuje się je statystycznie.

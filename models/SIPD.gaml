@@ -47,6 +47,7 @@ global {
 	float disorder_bump_dd <- 0.15;   // obopólna, jawna defekcja - mocniejszy sygnał
 	float disorder_bump_d <- 0.08;    // pojedyncza defekcja
 	float disorder_decay <- 0.98;
+	bool decay_before_players <- true;     // kolejność jak w porcie; false = GAML do 24.12.2026 (wygaszanie po ruchu graczy)
 	bool disorder_clamp <- false;     // true: disorder ograniczony do [0, 1] (bez tego rośnie bez limitu)
 	int generalization_threshold <- 3;
 
@@ -3221,6 +3222,11 @@ global {
 		perf_last_time <- now;
 	}
 
+	// wygaszanie nieładu przed grami i graczami, jak w porcie (GAMA uruchamia komórki siatki po graczach)
+	reflex decay_cells when: decay_before_players and every(10) {
+		ask environment_cell { do apply_decay(); }
+	}
+
 	// Moduł 5: ostatni refleks global, czyli po eksportach, a przed graczami (jak w porcie). Na gry i nieład nie wpływa,
 	// więc jego miejsce względem gatunków environment_cell i game nie ma znaczenia
 	reflex bank_rotate when: bank_active and bank_before_players {
@@ -3363,7 +3369,7 @@ grid environment_cell width: grid_cols height: grid_rows neighbors: 8 {
 		draw shape color: v < 0 ? #white : rgb(255 * (1 - v), 255 - 90 * v, 255 * (1 - v)) border: #lightgrey;
 	}
 
-	reflex decay_disorder when: every(10) {
+	reflex decay_disorder when: !decay_before_players and every(10) {
 	    do apply_decay();
 	}
 
