@@ -9,8 +9,10 @@ pokazuje regułę, która się nie zgadza.
 
 Użycie: python3 web/zgodnosc_gama.py GAMA_HOME KATALOG_WYNIKOW [przypadek ...]
 Zmienne: CYCLES (domyślnie 2000), JVMS (4), LIMIT_S (900). PARK = ścieżka GeoJSON dla przypadków „park_”;
+HW3_PARK = plik GeoJSON parku z warstwami roads, entrances i bypass dla przypadków „hw3_” (bez niego są pomijane);
+POZA_SWIATEM = 1: w kopii testowej sąsiedzi spoza granicy świata są dobierani osobno (zob. docs/zgodnosc_gaml_python.md);
 TRACE = do którego cyklu porównywać położenia agentów cykl po cyklu (domyślnie wcale)."""
-import csv, math, os, re, signal, subprocess, sys, time
+import csv, json, math, os, re, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -201,6 +203,11 @@ def with_stream(g, pos):
     s = s.replace(a, a + "\t\t\t\t\twander_heading <- world.rp_u() * 360.0;\n\t\t\t\t\tfloat rp_px <- world.rp_u() * world.shape.width;\n"
                   "\t\t\t\t\tlocation <- {rp_px, world.rp_u() * world.shape.height};\n")
     s = re.sub(r"\n\s*write \"\" \+ nb_game[^\n]*", "", s)
+    if os.environ.get("POZA_SWIATEM") == "1":        # at_distance w GAMA gubi czasem agenta poza granicą świata (obejście)
+        a = "((player at_distance(vision_radius)) - [self])"
+        assert a in s
+        s = s.replace(a, "(remove_duplicates((player at_distance(vision_radius)) + (player where ((each.location.x < 0 or each.location.y < 0 "
+                      "or each.location.x > world.shape.width or each.location.y > world.shape.height) and each distance_to self <= vision_radius))) - [self])")
     s = re.sub(r"\tbool log_games <- [^;]*;", "\tbool log_games <- true;", s)
     a = "\treflex track_forgets {\n"                  # po group_sync, przed pozostałymi refleksami global
     assert s.count(a) == 1
@@ -217,6 +224,7 @@ def cases():
     ev = dict(evolution_on=True, evolution_interval=100, mutation_rate=0.01)
     kin = dict(ev, kin_on=True, payoff_mode="donation", nb_TFT=0, nb_FTFT=0, nb_TF2T=0, nb_GRIM=0, nb_WSLS=0,
                nb_ALLC=30, nb_ALLD=30, evolvable_characters=["ALLC", "ALLD"], family_size=6)
+    count = dict(person_export=True, person_every=7, warmup=200)
     P = os.path.join(HERE, "parki")
     # ławki i odcinki parku Staszica z polami słońca, cienia, hałasu, atraktorów i pr; tylko z siecią "plik_"
     data = dict(rest_on=True, frail_share=0.3, aided_share=0.1, thermal_file=os.path.join(P, "termika", "thermal_hourly.csv"),
@@ -265,8 +273,37 @@ def cases():
                               visit_heat_stay_on=True, group_on=True, child_share=0.3, sex_on=True, exhaust_on=True))),
         "siec_halas": dict(MIX, rest_on=True, frail_share=0.3, noise_on=True, att_on=True, **net),
         "siec_plec": dict(MIX, rest_on=True, frail_share=0.3, sex_on=True, **net),
+        # licznik osób w komórkach (person_cells.csv): grupy z dziećmi i cele, wizyty, odpoczynek na stojąco
+        "siec_licznik_cele": dict(MIX, rest_on=True, frail_share=0.3, group_on=True, child_share=0.4, movement_mode="destinations",
+                                  dest_dwell=40, through_share=0.2, **dict(net, **count)),
+        "siec_licznik_wizyty": dict(visits, group_on=True, child_share=0.4, exhaust_on=True, exhaust_stand_on=True, **dict(net, **count)),
+        "hw3_baza": {}, "hw3_cele50": dict(dest_share=0.5), "hw3_grupy_cele50": dict(dest_share=0.5, group_on=True),
+        "hw3_razem_cele50": dict(dest_share=0.5, group_on=True, visit_profile_on=True, visit_mode="agent", thermal_month=6, clock_start_hour=10.0,
+                                 clock_end_hour=20.0, visit_day_type="free", rest_on=True, frail_share=0.3, speed_factor_frail=0.8),
         "siec_lawki": dict(MIX, rest_on=True, frail_share=0.3, aided_share=0.1, bench_choice_on=True, **net),
     }
+
+
+def hw3(over, cycles):
+    """Ustawienia map przewidywanej liczby osób (HW3, runda 24 i 50 dyskusji ekspertów) dla parku HW3_PARK -> (parametry, sieć).
+    Różnice wobec map: promień 30,37 m (remisy) i warmup skrócony, gdy przebieg jest krótszy niż 6000 cykli."""
+    park = os.environ["HW3_PARK"]
+    with open(park, encoding="utf-8") as f:
+        d = json.load(f)
+    d["features"] = [x for x in d["features"] if x["properties"].get("layer") == "roads"]
+    geo = json.dumps(d)
+    net = sipd.PathNetwork.from_geojson(geo, drop_loops=True)
+    km = sum(sipd._polyline_length(pl) for a in net.adj for pl in net.adj[a].values()) / 2 / 1000
+    p = dict(sipd.BATCH_EXPERIMENTS["PM4_heatmap"]["params"], compat_N=round(round(km * 20) / 0.25), bank_on=True, bank_present_share=0.25,
+             bank_mean_stay=2400, player_speed=2.0, network_variant="baseline", network_cleanup=True, movement_mode="destinations",
+             dest_share=0.0, dest_count=max(3, round(km)), dest_placement="dispersed", entrance_file=park, entrance_dist=20.0, bypass_on=True,
+             through_share=0.25, evolution_on=False, vision_radius=30.37, person_export=True, net_path_sources=100000,
+             thermal_full_day=False)              # inaczej moduł 5c wydłuża przebieg do pełnej doby i licznik zapisuje dopiero wtedy
+    if cycles < 6000:
+        p["warmup"] = cycles // 4
+    if over.get("rest_on"):
+        p["rest_zone_count"] = max(2, round(10 * km))
+    return dict(p, **over), geo
 
 
 def run_gama(gama, out, sims, jvms=int(os.environ.get("JVMS", 4)), limit=int(os.environ.get("LIMIT_S", 900))):
@@ -346,6 +383,33 @@ def compare_row(m, d, h):
             and (m.p.real_env or not (k.startswith("net_") or k == "network_variant"))]
 
 
+def compare_persons(m, d, h):
+    """person_cells.csv: te same komórki i te same liczby osób -> lista różnic."""
+    g = {(int(r[3]), int(r[4])): [int(v) for v in r[5:]] for r in rows(os.path.join(d, "results", "person_cells_%s.csv" % h))}
+    p = {(r[3], r[4]): r[5:] for r in m.person_rows}
+    if not p:
+        return ["person_cells: brak zliczeń w Pythonie"]
+    # drugi sposób liczenia, niezależny od modelu: wzór na komórkę ze skryptów HW3 na położeniach po każdym kroku
+    if {k: v[1:4] for k, v in p.items()} != m.persons_outside:
+        return ["person_cells: licznik w porcie różni się od zliczenia z zewnątrz"]
+    return ["person_cells %s: GAMA %s, Python %s" % (k, g.get(k), p.get(k)) for k in sorted(set(g) | set(p)) if g.get(k) != p.get(k)]
+
+
+def count_outside(m):
+    """Zliczenie jak w skryptach map HW3 (runda 50): po kroku, z zewnątrz modelu."""
+    if not hasattr(m, "persons_outside"):
+        m.persons_outside = {}
+    if m.p.person_export and m.p.warmup < m.cycle <= m.p.end_cycle and m.cycle % m.p.person_every == 0:
+        cw, ch = m.width / m.p.grid_cols, m.height / m.p.grid_rows
+        for a in list(m.players) + list(m.children):
+            if a.in_park:
+                k = (min(int(a.location[0] / cw), m.p.grid_cols - 1), min(int(a.location[1] / ch), m.p.grid_rows - 1))
+                c = m.persons_outside.setdefault(k, [0, 0, 0])
+                c[0] += 1
+                c[1] += not a.resting
+                c[2] += not a.resting and getattr(a, "dwell_left", 0) <= 0
+
+
 def compare(m, st, games, pos):
     if games and all(v.strip() == "nil" for v in games[-1]):       # wiersz urwany przy zatrzymaniu symulacji
         games = games[:-1]
@@ -374,11 +438,16 @@ def main(gama, out, names):
     cs, sims, runs = cases(), [], []
     cycles = int(os.environ.get("CYCLES", 2000))
     park = os.environ.get("PARK", os.path.join(HERE, "parki", "park_staszica.geojson"))
-    for name in names or list(cs):
+    if not names:
+        names = [k for k in cs if not k.startswith("hw3_") or "HW3_PARK" in os.environ]
+    for name in names:
         src_net = (park if name.startswith("park_") else
                    os.path.join(HERE, "parki", "termika", "park_staszica_sciezki_cien.geojson") if name.startswith("plik_") else None)
         geo = open(src_net, encoding="utf-8").read() if src_net else None
-        P = dict(sipd.Params(**dict(cs[name.replace("park_", "siec_", 1) if name.startswith("park_") else name], end_cycle=cycles, log_games=True, compat_export=True)).as_dict())
+        case = cs[name.replace("park_", "siec_", 1) if name.startswith("park_") else name]
+        if name.startswith("hw3_"):
+            case, geo = hw3(case, cycles)
+        P = dict(sipd.Params(**dict(case, end_cycle=cycles, log_games=True, compat_export=True)).as_dict())
         files, report, info = ge.build(sipd, P, geo, src, lambda q: open(q, encoding="utf-8").read())
         d = os.path.join(out, name)
         for sub in ("models", "includes", "results"):
@@ -406,6 +475,7 @@ def main(gama, out, names):
                 self.mid = [(p.name, p.location[0], p.location[1], p.character, p.energy, p.score, p.nb_games, p.in_park, self.rng.n)
                             for p in self.players]
             step0(self)
+            count_outside(self)
         sipd.Model.step = step
         try:
             m, st = run_python(P, geo)
@@ -413,6 +483,9 @@ def main(gama, out, names):
             sipd.Model.step = step0
         good, txt = compare(m, st, rows(os.path.join(d, "results", "PD_%s.csv" % h)), rows(os.path.join(d, "results", "pos.csv")))
         diff = compare_row(m, d, h) if good else []
+        if good and m.p.person_export:
+            diff += compare_persons(m, d, h)
+            txt += ", osoby w %d komórkach (%d zliczeń)" % (len(m.person_rows), sum(r[6] for r in m.person_rows))
         if diff:
             good, txt = False, "przebieg zgodny, ale inne miary: " + "; ".join(diff[:6])
         ok += good

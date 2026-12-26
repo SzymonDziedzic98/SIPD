@@ -112,6 +112,9 @@ DEFAULTS = {
     # stabilność spotkań
     "encounter_window": 1000,
     "encounter_export": False,
+    # licznik osób w komórkach (tylko odczyt stanu): po warmup co person_every cykli -> person_cells.csv
+    "person_export": False,
+    "person_every": 20,
     # --- Moduł 3: pokrewieństwo (Hamilton); wymaga evolution_on ---
     "payoff_mode": "classic",          # "classic" | "donation" (R=b-c, S=-c, T=b, P=0)
     "b": 1.0,
@@ -2797,6 +2800,9 @@ class Model:
         self.net_stats = self.network.stats(P.net_path_sources) if (P.compat_export and P.real_env) else None
         self.enc_share_remembered = self.enc_share_ever = self.enc_distinct = 0.0
         self.encounter_rows = []      # encounter_cells.csv
+        self.person_rows = []         # person_cells.csv
+        self.person_samples = 0       # liczba obejść
+        self.person_acc = {}          # komórka -> [osoby, bez odpoczywających, w ruchu, członkowie stojący z liderem w celu]
         cw, ch = self.width / P.grid_cols, self.height / P.grid_rows
         self.cells = [Cell(r * P.grid_cols + c, c, r, c * cw, r * ch, cw, ch)
                       for r in range(P.grid_rows) for c in range(P.grid_cols)]
@@ -4848,6 +4854,33 @@ class Model:
         for c in self.cells:
             c.close_window()
 
+    def _reflex_count_persons(self):
+        """Osoby w parku (z przechodzącymi i dziećmi) w komórce siatki, na początku cyklu; bez losowań."""
+        P = self.p
+        self.person_samples += 1
+        cw, ch = self.width / P.grid_cols, self.height / P.grid_rows
+        for p in self.players + self.children:
+            if not p.in_park:
+                continue
+            x, y = p.location[:2]
+            k = min(int(y / ch), P.grid_rows - 1) * P.grid_cols + min(int(x / cw), P.grid_cols - 1)
+            acc = self.person_acc.setdefault(k, [0, 0, 0, 0])
+            acc[0] += 1
+            if not p.resting:
+                acc[1] += 1
+                # pobyt w celu ma tylko lider: członkowie i dzieci liczą się jako „w ruchu” (jak w mapach HW3),
+                # a ostatnia kolumna pozwala ich odjąć
+                if getattr(p, "dwell_left", 0) <= 0:
+                    acc[2] += 1
+                    if p.group_lead is not None and p.group_lead.dwell_left > 0:
+                        acc[3] += 1
+
+    def _reflex_export_person_cells(self):
+        nv = "n/a" if self.p.well_mixed else self.p.network_variant
+        for k in sorted(self.person_acc):
+            self.person_rows.append([self.p.variant_name, self.seed, nv, k % self.p.grid_cols, k // self.p.grid_cols,
+                                     self.person_samples] + self.person_acc[k])
+
     def _reflex_export_encounter_cells(self):
         nv = "n/a" if self.p.well_mixed else self.p.network_variant
         for c in self.cells:
@@ -5045,6 +5078,11 @@ class Model:
 
     def step(self):
         P = self.p
+        # licznik osób przed wszystkim innym: stan po poprzednim cyklu
+        if P.person_export and self.cycle > P.warmup and self.cycle % P.person_every == 0:
+            self._reflex_count_persons()
+        if P.person_export and self.cycle == P.end_cycle:
+            self._reflex_export_person_cells()
         # świat
         if self.thermal is not None:
             self.thermal.update(self.cycle)
@@ -5280,6 +5318,8 @@ CSV_HEADERS = {
     "encounter_cells.csv": ["variant_name", "seed", "network_variant", "col", "row", "total_games",
                             "share_repeat_remembered", "share_repeat_ever", "last_window_share_remembered",
                             "last_window_share_ever"],
+    "person_cells.csv": ["variant_name", "seed", "network_variant", "col", "row", "samples", "persons",
+                         "persons_not_resting", "persons_moving", "members_at_dest"],
     "compat_results.csv": COMPAT_HEADER,
     "character_timeseries.csv": ["variant_name", "seed", "payoff_preset", "compat_N", "well_mixed",
                                  "mutation_rate", "dunbar_limit", "player_speed", "cycle"] + ["share_" + c for c in TIMESERIES_CHARACTERS]
@@ -5528,6 +5568,7 @@ class BatchRun:
         self.env_rows = []
         self.shade_rows = []
         self.pr_rows = []
+        self.person_rows = []
         self.done = 0
         self.current = None
 
@@ -5572,6 +5613,7 @@ class BatchRun:
                 self.env_rows += m.env_rows
                 self.shade_rows += m.shade_rows
                 self.pr_rows += m.pr_rows
+                self.person_rows += m.person_rows
                 self.done += 1
                 self.current = None
         return self.done >= len(self.jobs)
@@ -5591,7 +5633,7 @@ BATCH_OUTPUTS = [("ablation_results.csv", "ablation_rows"), ("regression_fingerp
                  ("groups_results.csv", "group_rows"), ("sex_results.csv", "sex_rows"),
                  ("visit_results.csv", "visit_rows"), ("env_results.csv", "env_rows"),
                  ("visit_social_results.csv", "visit_social_rows"), ("pr_results.csv", "pr_rows"),
-                 ("shade_results.csv", "shade_rows")]
+                 ("shade_results.csv", "shade_rows"), ("person_cells.csv", "person_rows")]
 
 
 def batch_outputs(b):
@@ -6181,6 +6223,18 @@ def t_batch_collects_all_outputs():
     assert "compat_results.csv" in names and "encounter_cells.csv" in names
     assert len(b.compat_rows) == 3 and b.encounter_rows
     assert all(len(r) == len(CSV_HEADERS["encounter_cells.csv"]) for r in b.encounter_rows)
+
+
+def t_person_cells_count_only():
+    # licznik osób: suma = obecni w obejściach, przebieg bez zmian względem wyłączonego
+    base = dict(real_env=True, nb_TFT=30, nb_ALLD=30, unlimited_games=True, group_on=True, child_share=0.5, rest_on=True, warmup=100, person_every=10,
+                end_cycle=400, compat_export=True)
+    off, on = (Model(dict(base, person_export=v), seed=3).run(401) for v in (False, True))
+    assert off.person_rows == [] and off.compat_rows == on.compat_rows
+    assert [p.location for p in off.players] == [p.location for p in on.players]
+    assert on.children and on.person_samples == 30
+    assert sum(r[6] for r in on.person_rows) == 30 * (len(on.players) + len(on.children))
+    assert all(len(r) == len(CSV_HEADERS["person_cells.csv"]) and r[6] >= r[7] >= r[8] >= r[9] for r in on.person_rows)
 
 
 def t_network_cleanup():

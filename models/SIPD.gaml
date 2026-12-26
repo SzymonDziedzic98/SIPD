@@ -143,6 +143,44 @@ global {
 		loop lead over: group_leads { ask lead { do group_push(); } }
 	}
 
+	// Licznik osób w komórkach (tylko odczyt stanu, bez losowań i zapytań przestrzennych; domyślnie wyłączony).
+	// Po wygrzaniu (warmup) co person_every cykli, na początku cyklu, czyli w stanie po poprzednim: osoby w parku
+	// (z przechodzącymi i dziećmi) w komórce siatki; na końcu przebiegu person_cells.csv, jak w porcie.
+	bool person_export <- false;
+	int person_every <- 20;
+	int person_samples <- 0;                  // liczba obejść
+	map<int, list<int>> person_acc <- [];     // komórka -> [osoby, bez odpoczywających, w ruchu, członkowie stojący z liderem w celu]
+
+	reflex count_persons when: person_export and cycle > warmup and cycle mod person_every = 0 {
+		person_samples <- person_samples + 1;
+		float cw <- world.shape.width / grid_cols;
+		float ch <- world.shape.height / grid_rows;
+		loop p over: player {
+			if p.in_park {
+				int n <- 1 + length(p.ch_energy);      // dzieci są tam, gdzie lider, i odpoczywają razem z nim
+				int k <- min(int(p.location.y / ch), grid_rows - 1) * grid_cols + min(int(p.location.x / cw), grid_cols - 1);
+				list<int> acc <- (person_acc contains_key k) ? person_acc[k] : [0, 0, 0, 0];
+				acc[0] <- acc[0] + n;
+				if !p.resting {
+					acc[1] <- acc[1] + n;
+					// pobyt w celu ma tylko lider: członkowie i dzieci liczą się jako „w ruchu” (jak w mapach HW3),
+					// a ostatnia kolumna pozwala ich odjąć
+					acc[2] <- acc[2] + (p.dwell_left > 0 ? n - 1 : n);
+					acc[3] <- acc[3] + (p.dwell_left > 0 ? n - 1 : ((p.group_lead != nil and p.group_lead.dwell_left > 0) ? 1 : 0));
+				}
+				person_acc[k] <- acc;
+			}
+		}
+	}
+
+	reflex export_person_cells when: person_export and cycle = end_cycle {
+		loop k over: person_acc.keys sort_by each {
+			list<int> a <- person_acc[k];
+			save [variant_name, seed, well_mixed ? "n/a" : network_variant, k mod grid_cols, int(k / grid_cols), person_samples,
+				a[0], a[1], a[2], a[3]] to: "../results/person_cells.csv" rewrite: false format: "csv" header: false;
+		}
+	}
+
 	reflex track_forgets {
 		forgets_last_cycle <- nb_forgets_total - nb_forgets_prev;
 		nb_forgets_prev <- nb_forgets_total;
@@ -5298,6 +5336,8 @@ experiment PD type: gui {
 	parameter "Udział kobiet w grupach z dzieckiem" var: female_share_with_child min: 0.0 max: 1.0 category: "Moduł 8 – płeć";
 	parameter "Eksport sex_results.csv" var: sex_export category: "Moduł 8 – płeć";
 
+	parameter "Licznik osób w komórkach (person_cells.csv)" var: person_export category: "Eksport – liczba osób w komórkach";
+	parameter "Zliczanie co ile cykli" var: person_every min: 1 category: "Eksport – liczba osób w komórkach";
 	output {
 		display abc {
 			species environment_cell aspect: summary;

@@ -503,6 +503,8 @@ const PARAM_HELP = {
   network_cleanup: ["Wł.: pomija zamknięte pętle i osadza agentów tylko na największej spójnej części sieci. Wył.: jak w SIPD.gaml.", "On: skips closed loops and places agents only on the largest connected part of the network. Off: as in SIPD.gaml."],
   net_path_sources: ["Z ilu węzłów liczona jest średnia najkrótsza ścieżka w charakterystyce sieci.", "From how many nodes the mean shortest path in the network statistics is computed."],
   encounter_export: ["Zapisuje macierz komórek ze spotkaniami powtórnymi na końcu przebiegu.", "Writes the cell matrix of repeat encounters at the end of the run."],
+  person_export: ["Zapisuje liczbę osób w komórkach siatki (person_cells.csv): po wygrzaniu, co ustaloną liczbę cykli.", "Writes the number of people per grid cell (person_cells.csv): after warm-up, every set number of cycles."],
+  person_every: ["Co ile cykli zliczane są osoby w komórkach.", "How often (cycles) people are counted per cell."],
   kin_reward_learners: ["QLEARN/AQLEARN dostają nagrodę powiększoną o r × wypłatę krewnego. To preferencja, nie selekcja; nie łączyć z testem reguły Hamiltona.", "QLEARN/AQLEARN get a reward increased by r × the relative's payoff. This is a preference, not selection; do not combine with the Hamilton test."],
   kin_window: ["Okno (cykle) pomiaru zmierzonego r.", "Window (cycles) for measuring r."],
   pair_cooldown: ["Ile cykli ta sama para nie może zagrać ponownie (w SIPD.gaml gra żyje 10 cykli). 0 = bez blokady.", "For how many cycles the same pair cannot play again (in SIPD.gaml a game lives 10 cycles). 0 = no block."],
