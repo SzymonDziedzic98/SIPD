@@ -53,6 +53,7 @@ variant_name, seed, network_variant, col, row, samples, persons, persons_not_res
   jest w promieniu (Szczytnicki, ustawienia HW3 z grupami i ławkami: 3 pary w 1000 cykli; Grabiszyński i oba parki bez
   modułów: 0). Wspólne losowania rozjeżdżają się wtedy od pierwszej takiej pary. Reguły modelu się nie zmieniły;
   `POZA_SWIATEM=1` uzupełnia sąsiadów tylko w kopii testowej.
+  Z nim 12 000 cykli w parku Szczytnickim (hw3_razem_cele50) jest identyczne razem z liczbami osób w komórkach.
 - `net_avg_path` w compat_results.csv jest liczona z `net_path_sources` (100) pierwszych węzłów, a ich kolejność w obu
   programach jest inna. W sieciach powyżej 100 węzłów wartości różnią się o kilka procent (miara opisowa sieci, bez wpływu
   na przebieg). Z `net_path_sources` nie mniejszym niż liczba węzłów są równe.
